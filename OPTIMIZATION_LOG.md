@@ -19,7 +19,8 @@
   - > **避坑提醒**：早期 `peak2.c` 测出的 `1,361.8 GFLOP/s` 是 `gcc -O3` 对常量循环优化后的假数字，**绝不能用作算力分母**。
 - **目标模型**：`yolo26s-face.pt`（fused `YOLO26s-pose`，129 层，9,752,445 参数，39.01 MB raw FP32，输入 `640×640`，输出 `[1, 15, 8400]`）
   - 名义直卷计算量：**`21.7 GFLOPs/帧`**
-  - Winograd `F(4×4, 3×3)` 后真实乘加计算量：**`~17.2 GFLOPs/帧`**
+  - Winograd `F(4×4, 3×3)` 后计算量：`~17.2 GFLOPs/帧`
+  - Winograd + **`Up2(A @ W_a) + B @ W_b` 代数拆分**后真实计算量：**`~16.57 GFLOPs/帧`**（再省 `629.1 MFLOPs = 3.66%`）
 - **评测口径（重要）**：
   - **非真实视频解码**：基准测试循环喂入固定 `seed=42` 的 PyTorch 导出张量 `export/test_input.bin`（`[1, 3, 640, 640]` 纯 FP32），仅测**纯推理吞吐与延迟**，不包含视频解码、YUV→RGB、resize/letterbox 与 NMS。
   - **硬约束**：严格纯 FP32（禁量化/BF16/FP16）、零外部 Rust 依赖、所有 `unsafe` 严格隔离在 `engine/src/kernel/`、`cargo build --release` 零警告。
@@ -54,15 +55,21 @@
 | W3 | 回退 `input_transform` 列优先 + 零拷贝 `Concat + 1×1`（`L12/L15/L18`）+ 空间切分 | 54.36 / 53.80 ms | 59.84 ms | 22.08 FPS | 21.67 FPS | 22.08 FPS | 20.79 FPS | `2.537e-4` |
 | W4 | **三合一融合 `Upsample 2× + Concat + 1×1 + SiLU`**（删 `upsample_2x_nchw16c`） | 52.59 / 52.06 ms | 58.78 ms | 22.38 FPS | 21.94 FPS | 22.47 FPS | 20.86 FPS | `2.537e-4` |
 | W5 | **`direct_1x1_6x4_res` 原地残差**（消除 `C2PSA` 4 次 `copy_from_slice`） | 52.60 / 51.79 ms | 58.80 ms | 22.39 FPS | 22.00 FPS | 22.47 FPS | 21.24 FPS | `2.537e-4` |
-| **W6 最终版** | **`L21` `direct_conv1x1_concat_b4`（全网 0 `copy_from_slice`、0 独立 `Upsample`）** | **52.28 / 51.48 ms** | **57.84 / 56.92 ms** | **22.43 FPS** | **21.97 FPS** | **22.47 FPS** | **21.11 FPS** | **`2.537e-4`** |
+| W6 | `L21` `direct_conv1x1_concat_b4`（全网 0 `copy_from_slice`、0 独立 `Upsample`） | 52.28 / 51.48 ms | 57.84 / 56.92 ms | 22.43 FPS | 21.97 FPS | 22.47 FPS | 21.11 FPS | `2.537e-4` |
+| Wave 3 基线 | 新竞价实例同型号重测 `820d61e`（本地 `rustc 1.100.1` 编译） | 53.08 / 51.10 ms | 57.16 / 56.12 ms | 22.55 FPS | 21.65 FPS | 21.93 FPS | 20.56 FPS | `2.537e-4` |
+| W7a | **`Up2(A @ W_a) + B @ W_b` 代数拆分**（`iy`-outer，净省 `629.1 MFLOPs/帧`） | 51.79 / 50.42 ms | **55.80 / 54.96 ms** | 22.53 FPS | 22.44 FPS | 22.45 FPS | 22.05 FPS | `3.052e-4` |
+| W7b | 同上改为全量 `g`-outer（`L13` 受益但 `L16` 的 `L4` 6.55 MiB 打爆 8x HT） | 50.83 / **50.22 ms** | 56.40 / 55.58 ms | 22.47 FPS | 22.64 FPS | 23.09 FPS | 19.86 FPS | `3.052e-4` |
+| **W7 最终版** | **自适应 `IY_BLK`（`L13` 全量 `g`-outer、`L16` `iy_step=4`）+ 全模块零开销重构** | **50.60 / 50.27 ms** | **55.74 / 55.19 ms** | **23.13 FPS** | **22.72 FPS** | **23.13 FPS** | **22.11 FPS** | **`3.052e-4`** |
 
-**最终算力利用率（以 `BATCH4-L2 = 22.47 FPS`、真实硅片峰值 `582.9 GFLOP/s` 计）**：
-- **真实有效算力**（Winograd 后 `17.2 GF/帧`）：**`386.5 GFLOP/s`（`66.3%`）**
-- **等价直卷算力**（名义 `21.7 GF/帧`）：**`487.5 GFLOP/s`（`83.6%`）**
-- 相对 OpenVINO `THROUGHPUT (15.66 FPS)`：**`+43.5%`**
-- 相对 OpenVINO `LATENCY 8t (61.09 ms)`：**快 `3.25 ms`（`57.84 ms`）**，`LATENCY 4t phys` 快 **`10.26 ms`（`52.28 ms`）**
-- 精度：`max_abs = 2.537e-4`、`mean_abs = 8.359e-6`、`cls_max_abs = 2.310e-7`
-- 二进制体积（`strip` 后）：**`654 KiB`（`669,520 bytes`）**
+*(注：W7 最终版两轮实测：`BATCH4-L2` 分别为 `23.13 / 23.05 FPS`，`LAT 4t` 分别为 `50.90 / 50.60 ms`，`LAT 8t` 分别为 `56.08 / 55.74 ms`，`STREAM 4x` 分别为 `23.13 / 22.66 FPS`，`STREAM 8x HT` 分别为 `22.11 / 21.99 FPS`。)*
+
+**最终算力利用率（以 `BATCH4-L2 = 23.13 FPS`、真实硅片峰值 `582.9 GFLOP/s` 计）**：
+- **真实有效算力**（Winograd + 代数拆分 `Up2` 后 `16.57 GF/帧`）：**`383.3 GFLOP/s`（`65.8%`）**
+- **等价直卷算力**（名义 `21.7 GF/帧`）：**`502.0 GFLOP/s`（`86.1%`）**
+- 相对 OpenVINO `THROUGHPUT (15.66 FPS)`：**`+47.7%`**
+- 相对 OpenVINO `LATENCY 8t (61.09 ms)`：**快 `5.35 ms`（`55.74 ms`）**，`LATENCY 4t phys` 快 **`11.94 ms`（`50.60 ms`）**
+- 精度：`max_abs = 3.052e-4`、`mean_abs = 8.478e-6 ~ 8.526e-6`、`cls_max_abs = 2.161e-7 ~ 2.608e-7`
+- 代码规模与体积：全库 **`7,109` 行**（`direct_asm.rs` 拆分为 `kernel/direct/` 4 模块；`strip` 后 **`643 KiB` / `658,264 bytes`**）
 
 ---
 
@@ -93,6 +100,15 @@
     - 端到端去掉非 B4 层多余自旋屏障后，稳定达到 **`21.90 FPS`**，连续两轮压过同台 `STREAM 4x`（`21.83`）与 `LOCKSTEP 4x`（`21.39`）。
 11. **单块 `asm!` 开启 `FTZ+DAZ`（`MXCSR |= 0x8040`）+ `SpinPool` + `SpinBarrier`**（`src/kernel/pool.rs`）
 12. **Head 端空间外层 `conv1x1_nchw16c_to_nchw_range` + 向量化 `sigmoid`**（`src/kernel/ops.rs`）
+13. **代数拆分 `Up2(A @ W_a) + B @ W_b + bias -> SiLU` + 自适应 L2 分带**（`src/kernel/direct/conv1x1.rs`, `src/weights.rs`）
+    - 利用 `1×1` 卷积线性性，把 `L13.cv1` (`40×40 → 20×20`) 与 `L16.cv1` (`80×80 → 40×40`) 的 `up` 分支降到低分辨率计算，**净省 `629.1 MFLOPs/帧`（`3.66%`）**。
+    - `direct_1x1_6x4_up2_res_silu` 在 epilogue 直接读取 L2/L1d 缓冲并 2× 复用（零额外 `Workspace`）。
+    - 自适应 `iy_step`：`L13`（`L6=1.64 MiB`）全量 `g`-outer 让权重只扫 1 遍；`L16`（`L4=6.55 MiB`）切 `iy_step=4` 防止 8x HT 击穿 L3。
+14. **零开销模块化重构**（`7,307 → 7,109` 行，`strip` 体积 `654 → 643 KiB`）
+    - `direct_asm.rs` 拆分为 `kernel/direct/{mod,macros,conv1x1,conv3x3}.rs`，抽 `bias_init_6x4!` 宏；
+    - `kernel/mod.rs` 抽泛型调度 `par_groups_or_spatial` / `b4_groups`（`895 → 636` 行）；
+    - `ops.rs` 抽 `softmax_row_512`（消除 3 份重复 Softmax）；`math.rs` 统一 `exp2` 多项式 `const`；
+    - `yolo26s.rs` 命名常量 + 去冗余 `load_mode`；`main.rs` 支持 CLI `<export_dir>` 参数并双口径输出算力占比。
 
 ---
 
@@ -119,6 +135,8 @@
 | **更改 `direct_conv1x1` 的 `SP_BLK` 为 `48`/`144`/`192`** | `SP_BLK=96`（`22.47 FPS`）全面持平或领先（`48: 22.47`、`144: 22.42`、`192: 22.36`） |
 | **`input_transform_4x4` 改为行优先消除 `d[36]`** | `max_abs` 因浮点求和序微变从 `2.537e-4` 升至 `3.662e-4` 且延迟略抖，已回退保持列优先（保留去 `tile / nw` 整除取模） |
 | **`direct_conv1x1_concat_par` 只按 `oc_grp` 切分** | `L16.cv1` 仅 `n_groups=2` 导致 `4t/8t` 核大量空转（`LAT 8t` 崩至 `67.91 ms`）；增加 `n_groups < nt` 空间切分后立刻压到 **`57.84 ms`** |
+| **对 `L16.cv1` `Up2-split` 强行全量 `g`-outer** | `L4` (`6.55 MiB`) 重读 2 遍 + `tmp_g` (`400 KB`) × 8 线程打爆 L3，`STREAM 8x HT` 从 `22.05` 暴跌至 `19.86 FPS`；改为自适应 `iy_step=4` 后立刻回到 **`22.11 FPS`** 且 `STREAM 4x`/`BATCH4-L2` 同创 **`23.13 FPS`** |
+| **对 `L13.cv1`/`L16.cv1` `Up2-split` 用纯 `iy`-outer** | 每行重扫完整 `W_a+W_b`，`LAT 4t` 只到 `51.79 ms`；`L13` 改 `g`-outer 后压至 **`50.60 ms`**（min `50.22 ms`），`BATCH4-L2` 涨 **`+0.68 FPS`** |
 
 ---
 
@@ -153,6 +171,6 @@
    - 减少小块 `< 2 MiB` 缓冲（如 640 KB `attn_mat`）的 4 KiB dTLB 占用并彻底消除跨缓冲 4 KiB set aliasing。预计潜力 `+0.1 ~ +0.3 FPS`。
 4. **左/右边界垂直批量 `6×4_kw2_silu` 内联汇编**
    - 在 `L5`/`L7`/`L20` 等 `g`-outer 层把 `ow=0` 和 `ow=right` 竖着 6 行一批进 ASM，进一步压榨边界。预计潜力 `+0.1 ~ +0.3 FPS`。
-5. **突破 `21.9 FPS` 的现实边界**
-   - 纯 FP32 下 4 物理核 `582.9 GFLOP/s / 17.2 GF = 33.9 FPS` 是零访存纯 FMA 物理上限；端到端混有变换、DWConv、Attention、SiLU 和 DRAM/L3 带宽开销，**纯 FP32 不换模型/不量化/不换硬件的现实极限大致就在 `22.5 ~ 25 FPS`**。
+5. **突破 `23.1 FPS` 的现实边界**
+   - 纯 FP32 下 4 物理核 `582.9 GFLOP/s / 16.57 GF = 35.2 FPS` 是零访存纯 FMA 物理上限；端到端混有变换、DWConv、Attention、SiLU 和 DRAM/L3 带宽开销，**纯 FP32 不换模型/不量化/不换硬件的现实极限大致就在 `23.2 ~ 25 FPS`**。
    - 若业务需要 `30+ / 60+ FPS`，应转向 **BF16/INT8 量化**、**模型剪枝/蒸馏（如 `yolo26n-face`）** 或 **带 AMX/AVX-512 VNNI 的新一代 CPU / GPU**。

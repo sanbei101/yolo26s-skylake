@@ -71,6 +71,39 @@ impl RawWeights {
         let ic_blks = ic / 16;
         assert_eq!(oc_blks * 16, oc, "oc not mult of 16: {} {}", name, oc);
         assert_eq!(ic_blks * 16, ic, "ic not mult of 16: {} {}", name, ic);
+        let packed = Self::pack_1x1_range(&w, oc_blks, ic, 0, ic_blks);
+        (ic_blks, oc_blks, packed)
+    }
+
+    /// Split a 1x1 Conv weight `[oc, ic_a + ic_b, 1, 1]` along the input channel axis into two
+    /// compactly packed matrices `W_a [oc, ic_a]` and `W_b [oc, ic_b]` so `Upsample2x(A)` can be
+    /// computed at low resolution before adding to `B @ W_b` (4x fewer FLOPs on the `up` branch!).
+    pub fn pack_conv1x1_split_sgemm(
+        &self,
+        name: &str,
+        ic_a_blks: usize,
+        ic_b_blks: usize,
+    ) -> (usize, AlignedF32, AlignedF32) {
+        let (shape, w) = self.get_f32(name);
+        let oc = shape[0];
+        let ic = shape[1];
+        let oc_blks = oc / 16;
+        assert_eq!(oc_blks * 16, oc, "oc not mult of 16: {} {}", name, oc);
+        assert_eq!((ic_a_blks + ic_b_blks) * 16, ic, "ic split mismatch: {} {}", name, ic);
+        let w_a = Self::pack_1x1_range(&w, oc_blks, ic, 0, ic_a_blks);
+        let w_b = Self::pack_1x1_range(&w, oc_blks, ic, ic_a_blks, ic_b_blks);
+        (oc_blks, w_a, w_b)
+    }
+
+    fn pack_1x1_range(
+        w: &[f32],
+        oc_blks: usize,
+        total_ic: usize,
+        ic_blk_start: usize,
+        ic_blks: usize,
+    ) -> AlignedF32 {
+        let ic = ic_blks * 16;
+        let k_off = ic_blk_start * 16;
         let mut packed = AlignedF32::zeros(oc_blks * ic * 16);
 
         let n_q4 = oc_blks / 4;
@@ -82,7 +115,7 @@ impl RawWeights {
                 for r in 0..4 {
                     let oc_start = (ocb_base + r) * 16;
                     for oi in 0..16 {
-                        packed[row + r * 16 + oi] = w[(oc_start + oi) * ic + k];
+                        packed[row + r * 16 + oi] = w[(oc_start + oi) * total_ic + k_off + k];
                     }
                 }
             }
@@ -95,7 +128,7 @@ impl RawWeights {
                 for r in 0..2 {
                     let oc_start = (cur + r) * 16;
                     for oi in 0..16 {
-                        packed[row + r * 16 + oi] = w[(oc_start + oi) * ic + k];
+                        packed[row + r * 16 + oi] = w[(oc_start + oi) * total_ic + k_off + k];
                     }
                 }
             }
@@ -108,12 +141,12 @@ impl RawWeights {
                     let k = icb * 16 + ii;
                     let row = dst_base + icb * 256 + ii * 16;
                     for oi in 0..16 {
-                        packed[row + oi] = w[(cur * 16 + oi) * ic + k];
+                        packed[row + oi] = w[(cur * 16 + oi) * total_ic + k_off + k];
                     }
                 }
             }
         }
-        (ic_blks, oc_blks, packed)
+        packed
     }
 
     /// Pack 3x3 Conv weight [oc, ic, 3, 3] for **98%-peak SGEMM**:

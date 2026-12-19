@@ -58,6 +58,55 @@ unsafe fn transpose_16x16_f32(r: [__m512; 16]) -> [__m512; 16] {
     out
 }
 
+/// Vectorized in-place Softmax normalization of a single attention row `[0..n]` using
+/// 4-way interleaved `exp2_4x_512` (eliminates 3x duplicated Softmax loops in attention).
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx512f", enable = "fma")]
+#[inline]
+unsafe fn softmax_row_512(row: *mut f32, max_val: f32, n: usize, log2e: __m512) {
+    let vmax_b = _mm512_set1_ps(max_val);
+    let mut vsum = _mm512_setzero_ps();
+    let mut j = 0;
+    while j + 64 <= n {
+        let e = exp2_4x_512(
+            _mm512_mul_ps(_mm512_sub_ps(_mm512_loadu_ps(row.add(j + 0)), vmax_b), log2e),
+            _mm512_mul_ps(_mm512_sub_ps(_mm512_loadu_ps(row.add(j + 16)), vmax_b), log2e),
+            _mm512_mul_ps(_mm512_sub_ps(_mm512_loadu_ps(row.add(j + 32)), vmax_b), log2e),
+            _mm512_mul_ps(_mm512_sub_ps(_mm512_loadu_ps(row.add(j + 48)), vmax_b), log2e),
+        );
+        _mm512_storeu_ps(row.add(j + 0), e[0]);
+        _mm512_storeu_ps(row.add(j + 16), e[1]);
+        _mm512_storeu_ps(row.add(j + 32), e[2]);
+        _mm512_storeu_ps(row.add(j + 48), e[3]);
+        vsum = _mm512_add_ps(vsum, _mm512_add_ps(_mm512_add_ps(e[0], e[1]), _mm512_add_ps(e[2], e[3])));
+        j += 64;
+    }
+    while j + 16 <= n {
+        let e = exp2_ps_512(_mm512_mul_ps(_mm512_sub_ps(_mm512_loadu_ps(row.add(j)), vmax_b), log2e));
+        _mm512_storeu_ps(row.add(j), e);
+        vsum = _mm512_add_ps(vsum, e);
+        j += 16;
+    }
+    let mut sum = _mm512_reduce_add_ps(vsum);
+    while j < n {
+        let e = (*row.add(j) - max_val).exp();
+        *row.add(j) = e;
+        sum += e;
+        j += 1;
+    }
+    let inv_sum = 1.0_f32 / sum;
+    let vinv = _mm512_set1_ps(inv_sum);
+    j = 0;
+    while j + 16 <= n {
+        _mm512_storeu_ps(row.add(j), _mm512_mul_ps(_mm512_loadu_ps(row.add(j)), vinv));
+        j += 16;
+    }
+    while j < n {
+        *row.add(j) *= inv_sum;
+        j += 1;
+    }
+}
+
 /// Elementwise residual add: dst[i] += src[i] (len must be multiple of 16, 64B aligned).
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512f")]
@@ -287,49 +336,7 @@ pub unsafe fn attention_single_head_nchw16c(
             j += 1;
         }
         for qi in 0..8 {
-            let row = rows[qi];
-            let max_val = maxs[qi];
-            let vmax_b = _mm512_set1_ps(max_val);
-            let mut vsum = _mm512_setzero_ps();
-            let mut j = 0;
-            while j + 64 <= n {
-                let e = exp2_4x_512(
-                    _mm512_mul_ps(_mm512_sub_ps(_mm512_loadu_ps(row.add(j + 0)), vmax_b), log2e),
-                    _mm512_mul_ps(_mm512_sub_ps(_mm512_loadu_ps(row.add(j + 16)), vmax_b), log2e),
-                    _mm512_mul_ps(_mm512_sub_ps(_mm512_loadu_ps(row.add(j + 32)), vmax_b), log2e),
-                    _mm512_mul_ps(_mm512_sub_ps(_mm512_loadu_ps(row.add(j + 48)), vmax_b), log2e),
-                );
-                _mm512_storeu_ps(row.add(j + 0), e[0]);
-                _mm512_storeu_ps(row.add(j + 16), e[1]);
-                _mm512_storeu_ps(row.add(j + 32), e[2]);
-                _mm512_storeu_ps(row.add(j + 48), e[3]);
-                vsum = _mm512_add_ps(vsum, _mm512_add_ps(_mm512_add_ps(e[0], e[1]), _mm512_add_ps(e[2], e[3])));
-                j += 64;
-            }
-            while j + 16 <= n {
-                let e = exp2_ps_512(_mm512_mul_ps(_mm512_sub_ps(_mm512_loadu_ps(row.add(j)), vmax_b), log2e));
-                _mm512_storeu_ps(row.add(j), e);
-                vsum = _mm512_add_ps(vsum, e);
-                j += 16;
-            }
-            let mut sum = _mm512_reduce_add_ps(vsum);
-            while j < n {
-                let e = (*row.add(j) - max_val).exp();
-                *row.add(j) = e;
-                sum += e;
-                j += 1;
-            }
-            let inv_sum = 1.0_f32 / sum;
-            let vinv = _mm512_set1_ps(inv_sum);
-            j = 0;
-            while j + 16 <= n {
-                _mm512_storeu_ps(row.add(j), _mm512_mul_ps(_mm512_loadu_ps(row.add(j)), vinv));
-                j += 16;
-            }
-            while j < n {
-                *row.add(j) *= inv_sum;
-                j += 1;
-            }
+            softmax_row_512(rows[qi], maxs[qi], n, log2e);
         }
         i += 8;
     }
@@ -390,49 +397,7 @@ pub unsafe fn attention_single_head_nchw16c(
         let rows = [r0, r1, r2, r3];
         let maxs = [m0, m1, m2, m3];
         for qi in 0..4 {
-            let row = rows[qi];
-            let max_val = maxs[qi];
-            let vmax_b = _mm512_set1_ps(max_val);
-            let mut vsum = _mm512_setzero_ps();
-            let mut j = 0;
-            while j + 64 <= n {
-                let e = exp2_4x_512(
-                    _mm512_mul_ps(_mm512_sub_ps(_mm512_loadu_ps(row.add(j + 0)), vmax_b), log2e),
-                    _mm512_mul_ps(_mm512_sub_ps(_mm512_loadu_ps(row.add(j + 16)), vmax_b), log2e),
-                    _mm512_mul_ps(_mm512_sub_ps(_mm512_loadu_ps(row.add(j + 32)), vmax_b), log2e),
-                    _mm512_mul_ps(_mm512_sub_ps(_mm512_loadu_ps(row.add(j + 48)), vmax_b), log2e),
-                );
-                _mm512_storeu_ps(row.add(j + 0), e[0]);
-                _mm512_storeu_ps(row.add(j + 16), e[1]);
-                _mm512_storeu_ps(row.add(j + 32), e[2]);
-                _mm512_storeu_ps(row.add(j + 48), e[3]);
-                vsum = _mm512_add_ps(vsum, _mm512_add_ps(_mm512_add_ps(e[0], e[1]), _mm512_add_ps(e[2], e[3])));
-                j += 64;
-            }
-            while j + 16 <= n {
-                let e = exp2_ps_512(_mm512_mul_ps(_mm512_sub_ps(_mm512_loadu_ps(row.add(j)), vmax_b), log2e));
-                _mm512_storeu_ps(row.add(j), e);
-                vsum = _mm512_add_ps(vsum, e);
-                j += 16;
-            }
-            let mut sum = _mm512_reduce_add_ps(vsum);
-            while j < n {
-                let e = (*row.add(j) - max_val).exp();
-                *row.add(j) = e;
-                sum += e;
-                j += 1;
-            }
-            let inv_sum = 1.0_f32 / sum;
-            let vinv = _mm512_set1_ps(inv_sum);
-            j = 0;
-            while j + 16 <= n {
-                _mm512_storeu_ps(row.add(j), _mm512_mul_ps(_mm512_loadu_ps(row.add(j)), vinv));
-                j += 16;
-            }
-            while j < n {
-                *row.add(j) *= inv_sum;
-                j += 1;
-            }
+            softmax_row_512(rows[qi], maxs[qi], n, log2e);
         }
         i += 4;
     }
@@ -458,33 +423,7 @@ pub unsafe fn attention_single_head_nchw16c(
             if dot > max_val { max_val = dot; }
             j += 1;
         }
-        let vmax_b = _mm512_set1_ps(max_val);
-        let mut vsum = _mm512_setzero_ps();
-        j = 0;
-        while j + 16 <= n {
-            let e = exp2_ps_512(_mm512_mul_ps(_mm512_sub_ps(_mm512_loadu_ps(row.add(j)), vmax_b), log2e));
-            _mm512_storeu_ps(row.add(j), e);
-            vsum = _mm512_add_ps(vsum, e);
-            j += 16;
-        }
-        let mut sum = _mm512_reduce_add_ps(vsum);
-        while j < n {
-            let e = (*row.add(j) - max_val).exp();
-            *row.add(j) = e;
-            sum += e;
-            j += 1;
-        }
-        let inv_sum = 1.0_f32 / sum;
-        let vinv = _mm512_set1_ps(inv_sum);
-        j = 0;
-        while j + 16 <= n {
-            _mm512_storeu_ps(row.add(j), _mm512_mul_ps(_mm512_loadu_ps(row.add(j)), vinv));
-            j += 16;
-        }
-        while j < n {
-            *row.add(j) *= inv_sum;
-            j += 1;
-        }
+        softmax_row_512(row, max_val, n, log2e);
         i += 1;
     }
 

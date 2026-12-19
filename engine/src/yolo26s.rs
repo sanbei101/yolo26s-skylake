@@ -5,6 +5,12 @@ use crate::kernel::{
 };
 use crate::weights::RawWeights;
 
+/// Minimum packed weight sizes (bytes) to engage 4-frame L2 weight sharing (`BATCH4-L2`).
+const B4_MIN_C3X3_BYTES: usize = 1_500_000;
+const B4_MIN_C1X1_BYTES: usize = 950_000;
+/// `1 / sqrt(key_dim)` for `key_dim = 32` in C2PSA multi-head self-attention.
+const ATTN_SCALE: f32 = 0.1767766952966369_f32;
+
 #[derive(Clone, Copy)]
 enum ConvKind {
     C1x1,
@@ -34,11 +40,7 @@ impl ConvLayer {
     }
 
     fn load_3x3(rw: &RawWeights, prefix: &str, stride: usize) -> Self {
-        Self::load_3x3_mode(rw, prefix, stride, stride == 1)
-    }
-
-    fn load_3x3_mode(rw: &RawWeights, prefix: &str, stride: usize, use_wino: bool) -> Self {
-        if use_wino && stride == 1 {
+        if stride == 1 {
             let (ic_blks, oc_blks, w) = rw.pack_conv3x3_winograd4x4(&format!("{}.conv.weight", prefix));
             let b = rw.pack_bias(&format!("{}.conv.bias", prefix));
             return Self {
@@ -58,6 +60,22 @@ impl ConvLayer {
             w,
             b,
         }
+    }
+}
+
+struct Up2SplitConv1x1 {
+    oc_blks: usize,
+    w_up: AlignedF32,
+    w_skip: AlignedF32,
+    b: AlignedF32,
+}
+
+impl Up2SplitConv1x1 {
+    fn load(rw: &RawWeights, prefix: &str, ic_up_blks: usize, ic_skip_blks: usize) -> Self {
+        let (oc_blks, w_up, w_skip) =
+            rw.pack_conv1x1_split_sgemm(&format!("{}.conv.weight", prefix), ic_up_blks, ic_skip_blks);
+        let b = rw.pack_bias(&format!("{}.conv.bias", prefix));
+        Self { oc_blks, w_up, w_skip, b }
     }
 }
 
@@ -99,13 +117,9 @@ struct Bottleneck {
 
 impl Bottleneck {
     fn load(rw: &RawWeights, prefix: &str, add: bool) -> Self {
-        Self::load_mode(rw, prefix, add, true)
-    }
-
-    fn load_mode(rw: &RawWeights, prefix: &str, add: bool, use_wino: bool) -> Self {
         Self {
-            cv1: ConvLayer::load_3x3_mode(rw, &format!("{}.cv1", prefix), 1, use_wino),
-            cv2: ConvLayer::load_3x3_mode(rw, &format!("{}.cv2", prefix), 1, use_wino),
+            cv1: ConvLayer::load_3x3(rw, &format!("{}.cv1", prefix), 1),
+            cv2: ConvLayer::load_3x3(rw, &format!("{}.cv2", prefix), 1),
             add,
         }
     }
@@ -121,16 +135,12 @@ struct C3k {
 
 impl C3k {
     fn load(rw: &RawWeights, prefix: &str) -> Self {
-        Self::load_mode(rw, prefix, true)
-    }
-
-    fn load_mode(rw: &RawWeights, prefix: &str, use_wino: bool) -> Self {
         Self {
             cv1: ConvLayer::load_1x1(rw, &format!("{}.cv1", prefix)),
             cv2: ConvLayer::load_1x1(rw, &format!("{}.cv2", prefix)),
             cv3: ConvLayer::load_1x1(rw, &format!("{}.cv3", prefix)),
-            m0: Bottleneck::load_mode(rw, &format!("{}.m.0", prefix), true, use_wino),
-            m1: Bottleneck::load_mode(rw, &format!("{}.m.1", prefix), true, use_wino),
+            m0: Bottleneck::load(rw, &format!("{}.m.0", prefix), true),
+            m1: Bottleneck::load(rw, &format!("{}.m.1", prefix), true),
         }
     }
 }
@@ -200,11 +210,11 @@ pub struct Yolo26sWeights {
     l10_m0: PSABlock,
     l10_cv2: ConvLayer,
     // L13: C3k2 (C3k)
-    l13_cv1: ConvLayer,
+    l13_cv1: Up2SplitConv1x1,
     l13_m0: C3k,
     l13_cv2: ConvLayer,
     // L16: C3k2 (C3k)
-    l16_cv1: ConvLayer,
+    l16_cv1: Up2SplitConv1x1,
     l16_m0: C3k,
     l16_cv2: ConvLayer,
     // L17: Conv 3x3 s2
@@ -228,16 +238,16 @@ impl Yolo26sWeights {
     pub fn load(rw: &RawWeights) -> Self {
         let load_head = |i: usize| {
             HeadBranch {
-                cv2_0: ConvLayer::load_3x3_mode(rw, &format!("model.23.cv2.{}.0", i), 1, true),
-                cv2_1: ConvLayer::load_3x3_mode(rw, &format!("model.23.cv2.{}.1", i), 1, true),
+                cv2_0: ConvLayer::load_3x3(rw, &format!("model.23.cv2.{}.0", i), 1),
+                cv2_1: ConvLayer::load_3x3(rw, &format!("model.23.cv2.{}.1", i), 1),
                 cv2_2: PlainConv1x1::load(rw, &format!("model.23.cv2.{}.2", i)),
                 cv3_0_dw: DWConvLayer::load(rw, &format!("model.23.cv3.{}.0.0", i)),
                 cv3_0_pw: ConvLayer::load_1x1(rw, &format!("model.23.cv3.{}.0.1", i)),
                 cv3_1_dw: DWConvLayer::load(rw, &format!("model.23.cv3.{}.1.0", i)),
                 cv3_1_pw: ConvLayer::load_1x1(rw, &format!("model.23.cv3.{}.1.1", i)),
                 cv3_2: PlainConv1x1::load(rw, &format!("model.23.cv3.{}.2", i)),
-                cv4_0: ConvLayer::load_3x3_mode(rw, &format!("model.23.cv4.{}.0", i), 1, true),
-                cv4_1: ConvLayer::load_3x3_mode(rw, &format!("model.23.cv4.{}.1", i), 1, true),
+                cv4_0: ConvLayer::load_3x3(rw, &format!("model.23.cv4.{}.0", i), 1),
+                cv4_1: ConvLayer::load_3x3(rw, &format!("model.23.cv4.{}.1", i), 1),
                 cv4_kpts: PlainConv1x1::load(rw, &format!("model.23.cv4_kpts.{}", i)),
             }
         };
@@ -259,17 +269,17 @@ impl Yolo26sWeights {
             l6_cv2: ConvLayer::load_1x1(rw, "model.6.cv2"),
             l7: ConvLayer::load_3x3(rw, "model.7", 2),
             l8_cv1: ConvLayer::load_1x1(rw, "model.8.cv1"),
-            l8_m0: C3k::load_mode(rw, "model.8.m.0", true),
+            l8_m0: C3k::load(rw, "model.8.m.0"),
             l8_cv2: ConvLayer::load_1x1(rw, "model.8.cv2"),
             l9_cv1: ConvLayer::load_1x1(rw, "model.9.cv1"),
             l9_cv2: ConvLayer::load_1x1(rw, "model.9.cv2"),
             l10_cv1: ConvLayer::load_1x1(rw, "model.10.cv1"),
             l10_m0: PSABlock::load(rw, "model.10.m.0"),
             l10_cv2: ConvLayer::load_1x1(rw, "model.10.cv2"),
-            l13_cv1: ConvLayer::load_1x1(rw, "model.13.cv1"),
+            l13_cv1: Up2SplitConv1x1::load(rw, "model.13.cv1", 32, 16),
             l13_m0: C3k::load(rw, "model.13.m.0"),
             l13_cv2: ConvLayer::load_1x1(rw, "model.13.cv2"),
-            l16_cv1: ConvLayer::load_1x1(rw, "model.16.cv1"),
+            l16_cv1: Up2SplitConv1x1::load(rw, "model.16.cv1", 16, 16),
             l16_m0: C3k::load(rw, "model.16.m.0"),
             l16_cv2: ConvLayer::load_1x1(rw, "model.16.cv2"),
             l17: ConvLayer::load_3x3(rw, "model.17", 2),
@@ -278,8 +288,8 @@ impl Yolo26sWeights {
             l19_cv2: ConvLayer::load_1x1(rw, "model.19.cv2"),
             l20: ConvLayer::load_3x3(rw, "model.20", 2),
             l22_cv1: ConvLayer::load_1x1(rw, "model.22.cv1"),
-            l22_b0: Bottleneck::load_mode(rw, "model.22.m.0.0", true, true),
-            l22_psa: PSABlock::load(rw, "model.22.m.0.1",),
+            l22_b0: Bottleneck::load(rw, "model.22.m.0.0", true),
+            l22_psa: PSABlock::load(rw, "model.22.m.0.1"),
             l22_cv2: ConvLayer::load_1x1(rw, "model.22.cv2"),
             head: [load_head(0), load_head(1), load_head(2)],
         }
@@ -441,7 +451,7 @@ fn run_conv_sync<S: Fn()>(
             match conv.kind {
                 ConvKind::C3x3(s) => {
                     let w_bytes = oc_blks * ic_blks * 9 * 256 * 4;
-                    if w_bytes >= 1_500_000 {
+                    if w_bytes >= B4_MIN_C3X3_BYTES {
                         kernel::direct_conv3x3_b4(
                             ctx, tid, input, conv.w.as_slice(), conv.b.as_slice(),
                             output, residual, ic_blks, oc_blks, h, w, s, apply_silu,
@@ -451,7 +461,7 @@ fn run_conv_sync<S: Fn()>(
                 }
                 ConvKind::C1x1 => {
                     let w_bytes = oc_blks * ic_blks * 256 * 4;
-                    if w_bytes >= 950_000 {
+                    if w_bytes >= B4_MIN_C1X1_BYTES {
                         kernel::direct_conv1x1_b4(
                             ctx, tid, input, conv.w.as_slice(), conv.b.as_slice(),
                             output, residual, ic_blks, oc_blks, h * w, apply_silu,
@@ -546,7 +556,7 @@ fn run_psa_block_s<S: Fn()>(
         32,
         64,
         n,
-        0.1767766952966369_f32,
+        ATTN_SCALE,
     );
     run_dw(pool, &psa.pe, v_nchw16c, pe_out, h, w, false);
     add_inplace(&mut attn_out[..c_len], &pe_out[..c_len]);
@@ -711,16 +721,16 @@ fn forward_inner<S: Fn()>(
         run_conv_sync(pool, &w.l10_cv2, &ws.a[..len512], &mut ws.l10, None, 20, 20, true, sync, b4);
     }
 
-    // [11+12+13] TRIPLE-FUSED Upsample 2x(L10) + Concat(up, L6[256]) + C3k2.cv1 (768 -> 256, 40x40)
+    // [11+12+13] FACTORED `Up2(L10 @ W_a) + L6[256] @ W_b + bias -> SiLU` (saves 314.6 MFLOPs!)
     {
         let hw = 40 * 40;
         let len256 = 16 * hw * 16;
         let len128 = 8 * hw * 16;
         let len384 = 24 * hw * 16;
         sync();
-        kernel::direct_conv1x1_up2_concat_par(
+        kernel::direct_conv1x1_up2_split_par(
             pool, &ws.l10, 32, 20, 20, &ws.l6[..len256], 16,
-            w.l13_cv1.w.as_slice(), w.l13_cv1.b.as_slice(),
+            w.l13_cv1.w_up.as_slice(), w.l13_cv1.w_skip.as_slice(), w.l13_cv1.b.as_slice(),
             &mut ws.c[..len256], w.l13_cv1.oc_blks,
         );
         {
@@ -730,8 +740,7 @@ fn forward_inner<S: Fn()>(
         run_conv_sync(pool, &w.l13_cv2, &ws.c[..len384], &mut ws.l13, None, 40, 40, true, sync, b4);
     }
 
-    // [14+15+16] TRIPLE-FUSED Upsample 2x(L13) + Concat(up, L4[256]) + C3k2.cv1 (512 -> 128, 80x80)
-    // Eliminates BOTH the 6.55 MB upsample AND 6.55 MB concat copy (52.4 MB across 4 streams!)
+    // [14+15+16] FACTORED `Up2(L13 @ W_a) + L4[256] @ W_b + bias -> SiLU` (saves 314.6 MFLOPs!)
     {
         let hw = 80 * 80;
         let len256 = 16 * hw * 16;
@@ -739,9 +748,9 @@ fn forward_inner<S: Fn()>(
         let len64 = 4 * hw * 16;
         let len192 = 12 * hw * 16;
         sync();
-        kernel::direct_conv1x1_up2_concat_par(
+        kernel::direct_conv1x1_up2_split_par(
             pool, &ws.l13, 16, 40, 40, &ws.l4[..len256], 16,
-            w.l16_cv1.w.as_slice(), w.l16_cv1.b.as_slice(),
+            w.l16_cv1.w_up.as_slice(), w.l16_cv1.w_skip.as_slice(), w.l16_cv1.b.as_slice(),
             &mut ws.c[..len128], w.l16_cv1.oc_blks,
         );
         {

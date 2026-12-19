@@ -24,6 +24,7 @@ const HUGE_PAGE_SIZE: usize = 2 * 1024 * 1024;
 impl AlignedF32 {
     #[inline]
     pub fn zeros(len: usize) -> Self {
+        // Clamp to at least 16 floats (64B) to avoid zero-sized allocations.
         let actual_len = len.max(16);
         let bytes = actual_len.checked_mul(4).expect("AlignedF32 size overflow");
         if bytes >= HUGE_PAGE_SIZE {

@@ -210,7 +210,7 @@ pub unsafe fn fused_stem_l1_range(
             let ih_b = (oh as isize) * 2 - 1;
             let local_ih_b = ih_b - base_row as isize;
 
-            super::direct_asm::run_3x3_row_q4_ext(
+            super::direct::run_3x3_row_q4_ext(
                 l0_buf, l1_w, l1_b, output, core::ptr::null(),
                 2, n_l0, l0_w, 2,
                 oh, l1_ow, 1, l1_ow_int_end,

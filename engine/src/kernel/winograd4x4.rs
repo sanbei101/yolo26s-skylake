@@ -2,18 +2,17 @@
 //!
 //! Cuts `3x3 stride=1` FLOPs by **4.0x** (9 -> 2.25 multiplies per output pixel!)
 //! using exact canonical points `{0, +1, -1, +2, -2, inf}` (Lavin & Gray 2016) in pure FP32!
-//! Total YOLO26s-face model FLOPs drops from **21.50 GF -> 17.20 GF (-20.0%!)**.
+//! Total YOLO26s-face model FLOPs drops from **21.7 GF -> ~17.2 GF** (and **~16.57 GF** with factored `Up2`).
 //!
 //! Every `3x3 s1` feature map in YOLO26s-face is an exact multiple of 4 (`160, 80, 40, 20`)!
-//! L2-resident `CHUNK = 24` tiles (`4*6`, exact multiple of MR=6):
-//!   - `V` = 36 * ic_blks * 24 * 16 * 4B  (~442 KB for 128ch, fits 100% inside 1 MB L2!)
-//!   - `M` = 36 * oc_blks * 24 * 16 * 4B  (~442 KB for 128ch, fits 100% inside 1 MB L2!)
+//! Dynamic L2-resident chunking via `select_chunk4` (multiples of 6/12 up to `CHUNK4_MAX = 36`)
+//! keeps transformed tiles `V` and `M` hot inside Skylake-SP's 1 MiB L2 per core!
 
 #[cfg(target_arch = "x86_64")]
 use core::arch::x86_64::*;
 
 #[cfg(target_arch = "x86_64")]
-use super::direct_asm::direct_conv1x1_tile;
+use super::direct::direct_conv1x1_tile;
 #[cfg(target_arch = "x86_64")]
 use super::math::silu_4x_512;
 use super::SpinPool;

@@ -2,6 +2,7 @@ mod kernel;
 mod weights;
 mod yolo26s;
 
+use std::env;
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
@@ -11,6 +12,11 @@ use std::time::Instant;
 use kernel::{AlignedF32, Batch4Ctx, SpinBarrier, SpinPool};
 use weights::RawWeights;
 use yolo26s::{forward, forward_batch4_lane, forward_sync, Workspace, Yolo26sWeights};
+
+const SILICON_PEAK_GFLOPS: f64 = 582.9;
+const NOMINAL_GF_PER_FRAME: f64 = 21.7;
+/// Actual MACs after Winograd `F(4x4,3x3)` (~17.2 GF) and factored `Up2(A @ W_a)` (-0.629 GF).
+const REAL_GF_PER_FRAME: f64 = 16.57;
 
 fn read_f32_bin(path: &Path) -> AlignedF32 {
     let bytes = fs::read(path).expect("failed to read binary tensor");
@@ -47,7 +53,37 @@ fn verify(output: &[f32], ref_out: &[f32]) {
     );
 }
 
-fn bench_latency(name: &str, cpus: &[usize], weights: &Yolo26sWeights, input: &[f32], ref_out: &[f32], warmup: usize, iters: usize) {
+fn print_throughput(name: &str, label: &str, n_streams: usize, frames_per_stream: usize, wall: f64) {
+    let total_frames = (n_streams * frames_per_stream) as f64;
+    let fps = total_frames / wall;
+    let real_gf = REAL_GF_PER_FRAME * fps;
+    let eq_gf = NOMINAL_GF_PER_FRAME * fps;
+    println!(
+        "[{}] {} {} x {} frames = {} total | wall={:.2}s | {:.2} FPS | {:.2} ms/frame avg | real {:.1} GF/s ({:.1}%) | eq {:.1} GF/s ({:.1}%)",
+        name,
+        n_streams,
+        label,
+        frames_per_stream,
+        total_frames as usize,
+        wall,
+        fps,
+        1000.0 / fps,
+        real_gf,
+        100.0 * real_gf / SILICON_PEAK_GFLOPS,
+        eq_gf,
+        100.0 * eq_gf / SILICON_PEAK_GFLOPS,
+    );
+}
+
+fn bench_latency(
+    name: &str,
+    cpus: &[usize],
+    weights: &Yolo26sWeights,
+    input: &[f32],
+    ref_out: &[f32],
+    warmup: usize,
+    iters: usize,
+) {
     let pool = SpinPool::new(cpus);
     let mut ws = Workspace::new();
 
@@ -67,139 +103,133 @@ fn bench_latency(name: &str, cpus: &[usize], weights: &Yolo26sWeights, input: &[
     let med = times[times.len() / 2];
     let avg: f64 = times.iter().sum::<f64>() / times.len() as f64;
     let min = times[0];
-    let gflops = 21.7 / (med / 1000.0);
+    let eq_gf = NOMINAL_GF_PER_FRAME / (med / 1000.0);
+    let real_gf = REAL_GF_PER_FRAME / (med / 1000.0);
     println!(
-        "  -> median={:.2} ms ({:.2} FPS) | min={:.2} ms ({:.2} FPS) | avg={:.2} ms ({:.2} FPS) | {:.1} GFLOP/s",
-        med, 1000.0 / med, min, 1000.0 / min, avg, 1000.0 / avg, gflops
+        "  -> median={:.2} ms ({:.2} FPS) | min={:.2} ms ({:.2} FPS) | avg={:.2} ms ({:.2} FPS) | real {:.1} GF/s | eq {:.1} GF/s",
+        med, 1000.0 / med, min, 1000.0 / min, avg, 1000.0 / avg, real_gf, eq_gf
     );
 }
 
-fn bench_multistream(name: &str, cpus: &[usize], weights: Arc<Yolo26sWeights>, input: Arc<AlignedF32>, frames_per_stream: usize) {
-    let n_streams = cpus.len();
-    let mut handles = Vec::with_capacity(n_streams);
-    for &cpu in cpus {
-        let w = Arc::clone(&weights);
-        let inp = Arc::clone(&input);
-        handles.push(thread::spawn(move || {
-            let pool = SpinPool::new(&[cpu]);
-            let mut ws = Workspace::new();
-            // warmup
-            forward(&pool, &w, &inp, &mut ws);
-            forward(&pool, &w, &inp, &mut ws);
-            let s0 = Instant::now();
-            for _ in 0..frames_per_stream {
+fn bench_multistream(
+    name: &str,
+    cpus: &[usize],
+    weights: Arc<Yolo26sWeights>,
+    input: Arc<AlignedF32>,
+    frames_per_stream: usize,
+) {
+    let handles: Vec<_> = cpus
+        .iter()
+        .map(|&cpu| {
+            let w = Arc::clone(&weights);
+            let inp = Arc::clone(&input);
+            thread::spawn(move || {
+                let pool = SpinPool::new(&[cpu]);
+                let mut ws = Workspace::new();
                 forward(&pool, &w, &inp, &mut ws);
-            }
-            s0.elapsed().as_secs_f64()
-        }));
-    }
-    let mut max_dt = 0.0_f64;
-    for h in handles {
-        let dt = h.join().unwrap();
-        if dt > max_dt {
-            max_dt = dt;
-        }
-    }
-    let total_frames = (n_streams * frames_per_stream) as f64;
-    let fps = total_frames / max_dt;
-    let gflops = 21.7 * fps;
-    println!(
-        "[{}] {} streams x {} frames = {} total | wall={:.2}s | {:.2} FPS | {:.2} ms/frame avg | {:.1} GFLOP/s",
-        name, n_streams, frames_per_stream, total_frames as usize, max_dt, fps, 1000.0 / fps, gflops
-    );
+                forward(&pool, &w, &inp, &mut ws);
+                let s0 = Instant::now();
+                for _ in 0..frames_per_stream {
+                    forward(&pool, &w, &inp, &mut ws);
+                }
+                s0.elapsed().as_secs_f64()
+            })
+        })
+        .collect();
+    let max_dt = handles.into_iter().map(|h| h.join().unwrap()).fold(0.0_f64, f64::max);
+    print_throughput(name, "streams", cpus.len(), frames_per_stream, max_dt);
 }
 
-fn bench_lockstep(name: &str, cpus: &[usize], weights: Arc<Yolo26sWeights>, input: Arc<AlignedF32>, ref_out: &[f32], frames_per_stream: usize) {
+fn bench_lockstep(
+    name: &str,
+    cpus: &[usize],
+    weights: Arc<Yolo26sWeights>,
+    input: Arc<AlignedF32>,
+    ref_out: &[f32],
+    frames_per_stream: usize,
+) {
     let n_streams = cpus.len();
     let barrier = Arc::new(SpinBarrier::new(n_streams));
     let start_barrier = Arc::new(SpinBarrier::new(n_streams));
-    let mut handles = Vec::with_capacity(n_streams);
-    for &cpu in cpus {
-        let w = Arc::clone(&weights);
-        let inp = Arc::clone(&input);
-        let bar = Arc::clone(&barrier);
-        let sbar = Arc::clone(&start_barrier);
-        handles.push(thread::spawn(move || {
-            let pool = SpinPool::new(&[cpu]);
-            let mut ws = Workspace::new();
-            let sync = || bar.wait();
-            forward_sync(&pool, &w, &inp, &mut ws, &sync);
-            forward_sync(&pool, &w, &inp, &mut ws, &sync);
-            sbar.wait();
-            let s0 = Instant::now();
-            for _ in 0..frames_per_stream {
+    let handles: Vec<_> = cpus
+        .iter()
+        .map(|&cpu| {
+            let w = Arc::clone(&weights);
+            let inp = Arc::clone(&input);
+            let bar = Arc::clone(&barrier);
+            let sbar = Arc::clone(&start_barrier);
+            thread::spawn(move || {
+                let pool = SpinPool::new(&[cpu]);
+                let mut ws = Workspace::new();
+                let sync = || bar.wait();
                 forward_sync(&pool, &w, &inp, &mut ws, &sync);
-            }
-            let dt = s0.elapsed().as_secs_f64();
-            (dt, ws.output)
-        }));
-    }
+                forward_sync(&pool, &w, &inp, &mut ws, &sync);
+                sbar.wait();
+                let s0 = Instant::now();
+                for _ in 0..frames_per_stream {
+                    forward_sync(&pool, &w, &inp, &mut ws, &sync);
+                }
+                (s0.elapsed().as_secs_f64(), ws.output)
+            })
+        })
+        .collect();
     let mut max_dt = 0.0_f64;
     let mut first_out = None;
     for h in handles {
         let (dt, out) = h.join().unwrap();
-        if dt > max_dt {
-            max_dt = dt;
-        }
+        max_dt = max_dt.max(dt);
         if first_out.is_none() {
             first_out = Some(out);
         }
     }
-    let total_frames = (n_streams * frames_per_stream) as f64;
-    let fps = total_frames / max_dt;
-    let gflops = 21.7 * fps;
-    println!(
-        "[{}] {} streams x {} frames = {} total | wall={:.2}s | {:.2} FPS | {:.2} ms/frame avg | {:.1} GFLOP/s",
-        name, n_streams, frames_per_stream, total_frames as usize, max_dt, fps, 1000.0 / fps, gflops
-    );
+    print_throughput(name, "streams", n_streams, frames_per_stream, max_dt);
     if let Some(out) = first_out {
         print!("  ");
         verify(&out, ref_out);
     }
 }
 
-fn bench_batch4(name: &str, cpus: &[usize; 4], weights: Arc<Yolo26sWeights>, input: Arc<AlignedF32>, ref_out: &[f32], frames_per_stream: usize) {
+fn bench_batch4(
+    name: &str,
+    cpus: &[usize; 4],
+    weights: Arc<Yolo26sWeights>,
+    input: Arc<AlignedF32>,
+    ref_out: &[f32],
+    frames_per_stream: usize,
+) {
     let ctx = Arc::new(Batch4Ctx::new());
     let start_barrier = Arc::new(SpinBarrier::new(4));
-    let mut handles = Vec::with_capacity(4);
-    for tid in 0..4 {
-        let cpu = cpus[tid];
-        let w = Arc::clone(&weights);
-        let inp = Arc::clone(&input);
-        let c = Arc::clone(&ctx);
-        let sbar = Arc::clone(&start_barrier);
-        handles.push(thread::spawn(move || {
-            let pool = SpinPool::new(&[cpu]);
-            let mut ws = Workspace::new();
-            forward_batch4_lane(&pool, &w, &inp, &mut ws, &c, tid);
-            forward_batch4_lane(&pool, &w, &inp, &mut ws, &c, tid);
-            sbar.wait();
-            let s0 = Instant::now();
-            for _ in 0..frames_per_stream {
+    let handles: Vec<_> = (0..4)
+        .map(|tid| {
+            let cpu = cpus[tid];
+            let w = Arc::clone(&weights);
+            let inp = Arc::clone(&input);
+            let c = Arc::clone(&ctx);
+            let sbar = Arc::clone(&start_barrier);
+            thread::spawn(move || {
+                let pool = SpinPool::new(&[cpu]);
+                let mut ws = Workspace::new();
                 forward_batch4_lane(&pool, &w, &inp, &mut ws, &c, tid);
-            }
-            let dt = s0.elapsed().as_secs_f64();
-            (dt, ws.output)
-        }));
-    }
+                forward_batch4_lane(&pool, &w, &inp, &mut ws, &c, tid);
+                sbar.wait();
+                let s0 = Instant::now();
+                for _ in 0..frames_per_stream {
+                    forward_batch4_lane(&pool, &w, &inp, &mut ws, &c, tid);
+                }
+                (s0.elapsed().as_secs_f64(), ws.output)
+            })
+        })
+        .collect();
     let mut max_dt = 0.0_f64;
     let mut first_out = None;
     for h in handles {
         let (dt, out) = h.join().unwrap();
-        if dt > max_dt {
-            max_dt = dt;
-        }
+        max_dt = max_dt.max(dt);
         if first_out.is_none() {
             first_out = Some(out);
         }
     }
-    let total_frames = (4 * frames_per_stream) as f64;
-    let fps = total_frames / max_dt;
-    let gflops = 21.7 * fps;
-    println!(
-        "[{}] 4 lanes x {} frames = {} total | wall={:.2}s | {:.2} FPS | {:.2} ms/frame avg | {:.1} GFLOP/s",
-        name, frames_per_stream, total_frames as usize, max_dt, fps, 1000.0 / fps, gflops
-    );
+    print_throughput(name, "lanes", 4, frames_per_stream, max_dt);
     if let Some(out) = first_out {
         print!("  ");
         verify(&out, ref_out);
@@ -207,7 +237,10 @@ fn bench_batch4(name: &str, cpus: &[usize; 4], weights: Arc<Yolo26sWeights>, inp
 }
 
 fn main() {
-    let export_dir = Path::new("/root/yolo-bench/export");
+    let export_arg = env::args()
+        .nth(1)
+        .unwrap_or_else(|| "/root/yolo-bench/export".to_string());
+    let export_dir = Path::new(&export_arg);
     let t_load = Instant::now();
     let rw = RawWeights::load(
         &export_dir.join("yolo26s_face_weights.bin"),
@@ -216,19 +249,21 @@ fn main() {
     let weights = Arc::new(Yolo26sWeights::load(&rw));
     let input = Arc::new(read_f32_bin(&export_dir.join("test_input.bin")));
     let ref_out = read_f32_bin(&export_dir.join("ref_output.bin"));
-    println!("Loaded & packed weights into nChw16c in {:.1} ms", t_load.elapsed().as_secs_f64() * 1000.0);
+    println!(
+        "Loaded & packed weights into nChw16c in {:.1} ms (export: {})",
+        t_load.elapsed().as_secs_f64() * 1000.0,
+        export_dir.display()
+    );
 
-    // 1. Latency benchmarks (1 frame across N cores)
     bench_latency("LATENCY 4t phys [0,2,4,6]", &[0, 2, 4, 6], &weights, &input, &ref_out, 5, 25);
     bench_latency("LATENCY 8t HT   [0..8]   ", &[0, 1, 2, 3, 4, 5, 6, 7], &weights, &input, &ref_out, 5, 25);
 
-    // 2. Multi-stream throughput (async vs lockstep L3-sharing vs hybrid Batch-4 L2-sharing!)
     bench_multistream("STREAM 4x phys [0,2,4,6]", &[0, 2, 4, 6], Arc::clone(&weights), Arc::clone(&input), 20);
     bench_lockstep("LOCKSTEP 4x    [0,2,4,6]", &[0, 2, 4, 6], Arc::clone(&weights), Arc::clone(&input), &ref_out, 20);
     bench_batch4("BATCH4-L2 4x   [0,2,4,6]", &[0, 2, 4, 6], Arc::clone(&weights), Arc::clone(&input), &ref_out, 20);
     bench_multistream("STREAM 8x HT   [0..8]   ", &[0, 1, 2, 3, 4, 5, 6, 7], Arc::clone(&weights), Arc::clone(&input), 12);
 
-    // 3. Report % of measured sustained AVX-512F silicon peak (582.9 GFLOP/s on ecs.u1-c1m1.2xlarge)
-    println!("\nNOTE: Measured sustained AVX-512F FP32 silicon peak = 582.9 GFLOP/s (4 phys cores @ 2.27 GHz AVX-512 turbo).");
-    println!("      OpenVINO 2026.5.1 FP32 baseline = 15.66 FPS (THROUGHPUT, 58.3% peak) / 16.37 FPS (LATENCY 8t, 60.9% peak).");
+    println!("\nNOTE: Sustained AVX-512F FP32 silicon peak = {:.1} GFLOP/s (4 phys cores @ 2.27 GHz).", SILICON_PEAK_GFLOPS);
+    println!("      real = post-Winograd + factored-Up2 ({:.2} GF/frame) | eq = nominal direct-conv ({:.1} GF/frame).", REAL_GF_PER_FRAME, NOMINAL_GF_PER_FRAME);
+    println!("      OpenVINO 2026.5.1 FP32 baseline = 15.66 FPS (THROUGHPUT) / 16.37 FPS (LATENCY 8t).");
 }
