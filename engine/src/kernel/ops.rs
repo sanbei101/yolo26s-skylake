@@ -71,39 +71,6 @@ pub unsafe fn add_inplace_512(dst: *mut f32, src: *const f32, len: usize) {
     }
 }
 
-/// Nearest-neighbor 2x upsample in nChw16c layout.
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx512f")]
-pub unsafe fn upsample_2x_nchw16c(
-    input: *const f32,
-    output: *mut f32,
-    c_blks: usize,
-    h: usize,
-    w: usize,
-) {
-    let oh = h * 2;
-    let ow = w * 2;
-    let in_plane = h * w * 16;
-    let out_plane = oh * ow * 16;
-    for cb in 0..c_blks {
-        let ip = input.add(cb * in_plane);
-        let op = output.add(cb * out_plane);
-        for ih in 0..h {
-            let in_row = ip.add(ih * w * 16);
-            let out_row0 = op.add((ih * 2) * ow * 16);
-            let out_row1 = op.add((ih * 2 + 1) * ow * 16);
-            for iw in 0..w {
-                let v = _mm512_load_ps(in_row.add(iw * 16));
-                let dst = iw * 2 * 16;
-                _mm512_store_ps(out_row0.add(dst), v);
-                _mm512_store_ps(out_row0.add(dst + 16), v);
-                _mm512_store_ps(out_row1.add(dst), v);
-                _mm512_store_ps(out_row1.add(dst + 16), v);
-            }
-        }
-    }
-}
-
 /// Separable 5x5 MaxPool2d (stride=1, pad=2) in nChw16c layout:
 /// First 1x5 horizontal into `tmp`, then 5x1 vertical into `output`.
 /// 2.5x fewer ops than naive 5x5 (10 vs 25 max per pixel) and identical to PyTorch CPU SPPF!

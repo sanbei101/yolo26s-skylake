@@ -12,13 +12,17 @@
 
 - **零外部 Crate 依赖**：仅使用 Rust 标准库 + `core::arch::x86_64` / `core::arch::asm!`
 - **严格纯 FP32**：无 INT8 / BF16 / FP16 量化，数值精度对齐 PyTorch FP32（`max_abs = 2.537e-4`、`mean_abs = 8.374e-6`、`cls_max_abs = 2.757e-7`）
-- **零 `pack_a` / 零 `im2col` 直卷微内核**（`engine/src/kernel/direct_asm.rs`）：24 个 ZMM 累加器（`6×4` / `12×2`），32/32 ZMM 满载零栈溢出，寄存器内融合 `SiLU`（`{1to16}` 内存操作数广播）+ `next ic_blk` `prefetcht0`
+- **零 `pack_a` / 零 `im2col` 直卷微内核**（`engine/src/kernel/direct_asm.rs`）：24 个 ZMM 累加器（`6×4` / `12×2`），32/32 ZMM 满载零栈溢出，寄存器内融合 `SiLU` 与残差（`{1to16}` 内存操作数广播）+ `next ic_blk` `prefetcht0`
+- **全网零 `copy_from_slice`、零独立 `Upsample 2×` 层**（`direct_asm.rs`, `yolo26s.rs`）：
+  - **三合一融合 `Upsample 2× + Concat + 1×1 Conv + SiLU`**（`L11+L12+L13.cv1`、`L14+L15+L16.cv1`），消除 `19.66 MB/帧`（4 流 `78.6 MB`）搬运并让 `up` 分支广播指令减半、缓存足迹缩小 4×
+  - **零拷贝 `Concat + 1×1 Conv`**（`L18+L19.cv1`、`L21+L22.cv1`，后者兼容 `BATCH4-L2`）
+  - **原地残差 `direct_1x1_6x4_res`** 消除 `C2PSA`（`L10`/`L22`）内全部 4 次 `copy_from_slice`（`1.64 MB/帧`）
 - **Winograd `F(4×4, 3×3)` + 动态 L2 分块**（`engine/src/kernel/winograd4x4.rs`）：名义算力从 `21.7 GF` 降至 `~17.2 GF`，按 `(ic_blks, oc_blks, n_tiles)` 动态选择 `select_chunk4` 并向量化 `12×2` 尾块
 - **融合 `L0+L1` Stem**（`engine/src/kernel/conv_stem.rs`）：`CHUNK_L1_ROWS=4`（368 KB L2 常驻 strip buffer），消除每流 `13.1 MB` 中间张量（4 流省 `52.4 MB`）
-- **AVX-512 向量化 Attention**（`engine/src/kernel/ops.rs`）：零 `div/mod` 的 `Q/K/V` 打包 + `16×16` 寄存器转置 `Kᵀ` + `8×16` 全向量 `Q @ Kᵀ` + 4 路交错 `exp2_4x_512` Softmax
+- **AVX-512 向量化 Attention & 逐行流式 `DWConv`**（`ops.rs`, `dwconv3x3.rs`）：零 `div/mod` 的 `Q/K/V` 打包 + `16×16` 寄存器转置 `Kᵀ` + `8×16` 全向量 `Q @ Kᵀ` + 4 路交错 `exp2_4x_512` Softmax；`DWConv` 峰值 ZMM 由 32 降至 20
 - **Linux 2 MiB 透明大页首次缺页直通**（`engine/src/kernel/alloc.rs`）：`alloc → madvise(MADV_HUGEPAGE) → write_bytes(0)`，实测大页命中率 100%（`AnonHugePages: 65536 kB / 65536 kB`）
 - **Hybrid `BATCH4-L2` 权重面板共享**（`engine/src/kernel/pool.rs`, `mod.rs`, `yolo26s.rs`）：重权重层（如 `L5 3×3 s2` 单层快 `-10.9%`）在 4 物理核私有 L2 中复用 4 帧，其余层无屏障异步执行
-- **低延迟自旋线程池 + 单块 `asm!` `FTZ+DAZ`**：开启 `MXCSR |= 0x8040` 避免次正规数惩罚，推理热路径 100% 零动态内存分配
+- **极致体积**：`strip` 后可执行文件仅 **`654 KiB`（`669,520 bytes`）**，推理热路径 100% 零动态内存分配
 
 ---
 
@@ -30,10 +34,11 @@
 | 引擎 / 模式 | 单帧延迟 (`LAT 4t`) | 单帧延迟 (`LAT 8t`) | 多流吞吐 | 真实算力 (`17.2 GF`) | 等价直卷 (`21.7 GF`) | `max_abs` |
 |---|---:|---:|---:|---:|---:|---:|
 | OpenVINO `2026.5.1` FP32 | 62.54 ms | 61.09 ms | 15.66 FPS (`nreq=4`) | — | 340.0 GFLOP/s (58.3%) | `2.14e-4` |
-| **`yolo26s-skylake`** (`BATCH4-L2 4x`) | **55.69 ms** (min **55.22 ms**) | **60.78 ms** | **21.90 FPS** (`45.65 ms/帧`) | **376.7 GFLOP/s (64.6%)** | **475.2 GFLOP/s (81.5%)** | **`2.537e-4`** |
-| `yolo26s-skylake` (`STREAM 8x HT`) | — | — | **21.25 FPS** (`47.07 ms/帧`) | 365.5 GFLOP/s (62.7%) | 461.1 GFLOP/s (79.1%) | `2.537e-4` |
+| **`yolo26s-skylake`** (`BATCH4-L2 4x`) | **52.28 ms** (min **51.48 ms**) | **57.84 ms** (min **56.92 ms**) | **22.47 FPS** (`44.51 ms/帧`) | **386.5 GFLOP/s (66.3%)** | **487.5 GFLOP/s (83.6%)** | **`2.537e-4`** |
+| `yolo26s-skylake` (`STREAM 4x`) | — | — | **22.43 FPS** (`44.58 ms/帧`) | 385.8 GFLOP/s (66.2%) | 486.7 GFLOP/s (83.5%) | `2.537e-4` |
+| `yolo26s-skylake` (`STREAM 8x HT`) | — | — | **21.11 FPS** (`47.37 ms/帧`) | 363.1 GFLOP/s (62.3%) | 458.1 GFLOP/s (78.6%) | `2.537e-4` |
 
-对比 OpenVINO `2026.5.1` FP32：`THROUGHPUT` 提升 **`+39.8%`**，`LATENCY 4t` 降低 **`6.85 ms`**（`-11.0%`），`LATENCY 8t` 中位数也反超（`60.78 ms` vs `61.09 ms`）。
+对比 OpenVINO `2026.5.1` FP32：`THROUGHPUT` 提升 **`+43.5%`**，`LATENCY 4t` 降低 **`10.26 ms`（`-16.4%`）**，`LATENCY 8t` 降低 **`3.25 ms`（`-5.3%`）**。精度：`mean_abs = 8.359e-6`、`cls_max_abs = 2.310e-7`。
 
 ---
 

@@ -48,13 +48,21 @@
 | #2 | **`alloc → madvise(MADV_HUGEPAGE) → write_bytes(0)` 首次缺页直上 2 MiB THP** | 56.11 / 55.28 ms | 61.48 ms | 21.83 FPS | 21.37 FPS | — | 20.84 FPS | `2.899e-4` |
 | #3 | Attention 向量化 `Q/K/V` + `16×16` 寄存器转置 `Kᵀ` + `exp2_4x_512` | 55.99 / 55.33 ms | 61.94 ms | 21.84 FPS | 21.45 FPS | — | 20.71 FPS | **`2.537e-4`** |
 | #4 | `generic_3x3_px` 4路 `c-split`（16 accs 消除边界 FMA 延迟停顿） | 56.06 / 55.45 ms | **60.85 ms** | 21.86 FPS | 21.48 FPS | — | 20.92 FPS | **`2.537e-4`** |
-| **#5 最终版** | **Hybrid `BATCH4-L2` 权重面板共享（非 B4 层去屏障）**（Run 2，`task-765`） | **55.83 / 55.24 ms** | **60.78 ms** | 21.83 FPS | 21.39 FPS | **21.90 FPS** | **21.25 FPS** | **`2.537e-4`** |
+| #5 第一轮终版 | Hybrid `BATCH4-L2` 权重面板共享（非 B4 层去屏障） | 55.83 / 55.24 ms | 60.78 ms | 21.83 FPS | 21.39 FPS | 21.90 FPS | 21.25 FPS | `2.537e-4` |
+| Wave 2 基线 | 新竞价实例同型号重测基线 | 56.17 / 55.53 ms | 61.35 ms | 21.13 FPS | 21.26 FPS | 21.29 FPS | 20.27 FPS | `2.537e-4` |
+| W2 | `dwconv3x3` 逐行流式（32→20 ZMM）+ `Wino` 去 `tile / nw` 整除取模 | 57.31 / 55.95 ms | 62.22 ms | 21.11 FPS | 21.30 FPS | 21.34 FPS | 20.46 FPS | `3.662e-4` |
+| W3 | 回退 `input_transform` 列优先 + 零拷贝 `Concat + 1×1`（`L12/L15/L18`）+ 空间切分 | 54.36 / 53.80 ms | 59.84 ms | 22.08 FPS | 21.67 FPS | 22.08 FPS | 20.79 FPS | `2.537e-4` |
+| W4 | **三合一融合 `Upsample 2× + Concat + 1×1 + SiLU`**（删 `upsample_2x_nchw16c`） | 52.59 / 52.06 ms | 58.78 ms | 22.38 FPS | 21.94 FPS | 22.47 FPS | 20.86 FPS | `2.537e-4` |
+| W5 | **`direct_1x1_6x4_res` 原地残差**（消除 `C2PSA` 4 次 `copy_from_slice`） | 52.60 / 51.79 ms | 58.80 ms | 22.39 FPS | 22.00 FPS | 22.47 FPS | 21.24 FPS | `2.537e-4` |
+| **W6 最终版** | **`L21` `direct_conv1x1_concat_b4`（全网 0 `copy_from_slice`、0 独立 `Upsample`）** | **52.28 / 51.48 ms** | **57.84 / 56.92 ms** | **22.43 FPS** | **21.97 FPS** | **22.47 FPS** | **21.11 FPS** | **`2.537e-4`** |
 
-**最终算力利用率（以 `BATCH4-L2 = 21.90 FPS`、真实硅片峰值 `582.9 GFLOP/s` 计）**：
-- **真实有效算力**（Winograd 后 `17.2 GF/帧`）：**`376.7 GFLOP/s`（`64.6%`）**
-- **等价直卷算力**（名义 `21.7 GF/帧`）：**`475.2 GFLOP/s`（`81.5%`）**
-- 相对 OpenVINO `THROUGHPUT (15.66 FPS)`：**`+39.8%`**
-- 相对 OpenVINO `LATENCY 8t (61.09 ms)`：**中位数更快（`60.78 ms`）**，`LATENCY 4t phys` 快 **`5.26 ms`（`55.83 ms`）**
+**最终算力利用率（以 `BATCH4-L2 = 22.47 FPS`、真实硅片峰值 `582.9 GFLOP/s` 计）**：
+- **真实有效算力**（Winograd 后 `17.2 GF/帧`）：**`386.5 GFLOP/s`（`66.3%`）**
+- **等价直卷算力**（名义 `21.7 GF/帧`）：**`487.5 GFLOP/s`（`83.6%`）**
+- 相对 OpenVINO `THROUGHPUT (15.66 FPS)`：**`+43.5%`**
+- 相对 OpenVINO `LATENCY 8t (61.09 ms)`：**快 `3.25 ms`（`57.84 ms`）**，`LATENCY 4t phys` 快 **`10.26 ms`（`52.28 ms`）**
+- 精度：`max_abs = 2.537e-4`、`mean_abs = 8.359e-6`、`cls_max_abs = 2.310e-7`
+- 二进制体积（`strip` 后）：**`654 KiB`（`669,520 bytes`）**
 
 ---
 
@@ -106,7 +114,11 @@
 | **`L7` / `L20` 做 `BATCH-4` 的高预期** | 微基准 `L7` `+0.6%`、`L20` `0.0%`（收益主要集中在大空间高权重比层 `L5` 和 `1×1` 大权重层 `L10/L22`） |
 | **自定义 Rust `Allocator` trait / `#[global_allocator]`** | 推理热路径 **100% 零动态分配**（`Workspace` 初始化一次性预分配），自定义分配器收益 ≈ `0%` |
 | **把 `direct_asm.rs` 退回 `_mm512_*` intrinsics 或 `std::simd`** | 32/32 ZMM 满载场景下 LLVM 易插栈溢出并拆分 `{1to16}` 内存广播，可移植 SIMD 无法表达 `vrcp14ps` / `{1to16}` / 精确 `prefetcht0` |
-| **强行追求纯 `LOCKSTEP 4x` 全层屏障** | `LOCKSTEP 4x`（`21.39 FPS`）稳定慢于异步 `STREAM 4x`（`21.83 FPS`），因为每层硬同步吃掉了核间自然平滑空间 |
+| **强行追求纯 `LOCKSTEP 4x` 全层屏障** | `LOCKSTEP 4x`（`21.97 FPS`）稳定慢于异步 `STREAM 4x`（`22.43 FPS`）与 `BATCH4-L2`（`22.47 FPS`） |
+| **移除 `direct_1x1`/`3×3` 里的 `prefetcht0 [{b}+1024]`** | **明显变慢**：`STREAM 4x 22.21 → 21.74 FPS`（`-0.47 FPS`）、`BATCH4-L2 22.47 → 22.36 FPS` |
+| **更改 `direct_conv1x1` 的 `SP_BLK` 为 `48`/`144`/`192`** | `SP_BLK=96`（`22.47 FPS`）全面持平或领先（`48: 22.47`、`144: 22.42`、`192: 22.36`） |
+| **`input_transform_4x4` 改为行优先消除 `d[36]`** | `max_abs` 因浮点求和序微变从 `2.537e-4` 升至 `3.662e-4` 且延迟略抖，已回退保持列优先（保留去 `tile / nw` 整除取模） |
+| **`direct_conv1x1_concat_par` 只按 `oc_grp` 切分** | `L16.cv1` 仅 `n_groups=2` 导致 `4t/8t` 核大量空转（`LAT 8t` 崩至 `67.91 ms`）；增加 `n_groups < nt` 空间切分后立刻压到 **`57.84 ms`** |
 
 ---
 

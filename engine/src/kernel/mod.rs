@@ -93,6 +93,239 @@ pub fn fused_stem_l1_par(
     });
 }
 
+/// Parallel TRIPLE-FUSED `Upsample 2x + Concat(up, skip) + 1x1 Conv + SiLU` (`oc_blks % 4 == 0`).
+#[inline]
+pub fn direct_conv1x1_up2_concat_par(
+    pool: &SpinPool,
+    up_a: &[f32],
+    ic_a: usize,
+    h_up: usize,
+    w_up: usize,
+    skip_b: &[f32],
+    ic_b: usize,
+    b_packed: &[f32],
+    bias: &[f32],
+    output: &mut [f32],
+    oc_blks: usize,
+) {
+    let n_groups = oc_blks / 4;
+    let nt = pool.num_threads();
+    let ua_p = up_a.as_ptr() as usize;
+    let sb_p = skip_b.as_ptr() as usize;
+    let b_p = b_packed.as_ptr() as usize;
+    let bi_p = bias.as_ptr() as usize;
+    let out_p = output.as_mut_ptr() as usize;
+
+    if nt <= 1 {
+        unsafe {
+            direct_asm::direct_conv1x1_up2_concat_tile(
+                ua_p as *const f32, ic_a, h_up, w_up,
+                sb_p as *const f32, ic_b,
+                b_p as *const f32, bi_p as *const f32, out_p as *mut f32,
+                oc_blks, 0, n_groups, 0, h_up,
+            );
+        }
+        return;
+    }
+
+    if n_groups < nt {
+        pool.parallel(&move |tid, n| {
+            let r_per = (h_up + n - 1) / n;
+            let rs = tid * r_per;
+            let re = (rs + r_per).min(h_up);
+            if rs >= re { return; }
+            unsafe {
+                direct_asm::direct_conv1x1_up2_concat_tile(
+                    ua_p as *const f32, ic_a, h_up, w_up,
+                    sb_p as *const f32, ic_b,
+                    b_p as *const f32, bi_p as *const f32, out_p as *mut f32,
+                    oc_blks, 0, n_groups, rs, re,
+                );
+            }
+        });
+    } else {
+        pool.parallel(&move |tid, n| {
+            let g_per = (n_groups + n - 1) / n;
+            let gs = tid * g_per;
+            let ge = (gs + g_per).min(n_groups);
+            if gs >= ge { return; }
+            unsafe {
+                direct_asm::direct_conv1x1_up2_concat_tile(
+                    ua_p as *const f32, ic_a, h_up, w_up,
+                    sb_p as *const f32, ic_b,
+                    b_p as *const f32, bi_p as *const f32, out_p as *mut f32,
+                    oc_blks, gs, ge, 0, h_up,
+                );
+            }
+        });
+    }
+}
+
+/// Parallel ZERO-copy `Concat(inp_a, inp_b) + 1x1 Conv + SiLU` (`oc_blks % 4 == 0`).
+#[inline]
+pub fn direct_conv1x1_concat_par(
+    pool: &SpinPool,
+    inp_a: &[f32],
+    ic_a: usize,
+    inp_b: &[f32],
+    ic_b: usize,
+    b_packed: &[f32],
+    bias: &[f32],
+    output: &mut [f32],
+    oc_blks: usize,
+    hw: usize,
+) {
+    let n_groups = oc_blks / 4;
+    let nt = pool.num_threads();
+    let ia_p = inp_a.as_ptr() as usize;
+    let ib_p = inp_b.as_ptr() as usize;
+    let b_p = b_packed.as_ptr() as usize;
+    let bi_p = bias.as_ptr() as usize;
+    let out_p = output.as_mut_ptr() as usize;
+
+    if nt <= 1 {
+        unsafe {
+            direct_asm::direct_conv1x1_concat_tile(
+                ia_p as *const f32,
+                ic_a,
+                ib_p as *const f32,
+                ic_b,
+                b_p as *const f32,
+                bi_p as *const f32,
+                out_p as *mut f32,
+                oc_blks,
+                hw,
+                0,
+                n_groups,
+                0,
+                hw,
+            );
+        }
+        return;
+    }
+
+    if n_groups < nt {
+        // Split spatially (multiple of 6) so ALL physical/HT cores stay 100% busy on L16.cv1/L13.cv1!
+        let n_m = (hw + 5) / 6;
+        pool.parallel(&move |tid, n| {
+            let m_per = (n_m + n - 1) / n;
+            let sp_s = tid * m_per * 6;
+            let sp_e = ((tid + 1) * m_per * 6).min(hw);
+            if sp_s >= sp_e {
+                return;
+            }
+            unsafe {
+                direct_asm::direct_conv1x1_concat_tile(
+                    ia_p as *const f32,
+                    ic_a,
+                    ib_p as *const f32,
+                    ic_b,
+                    b_p as *const f32,
+                    bi_p as *const f32,
+                    out_p as *mut f32,
+                    oc_blks,
+                    hw,
+                    0,
+                    n_groups,
+                    sp_s,
+                    sp_e,
+                );
+            }
+        });
+    } else {
+        pool.parallel(&move |tid, n| {
+            let g_per = (n_groups + n - 1) / n;
+            let gs = tid * g_per;
+            let ge = (gs + g_per).min(n_groups);
+            if gs >= ge {
+                return;
+            }
+            unsafe {
+                direct_asm::direct_conv1x1_concat_tile(
+                    ia_p as *const f32,
+                    ic_a,
+                    ib_p as *const f32,
+                    ic_b,
+                    b_p as *const f32,
+                    bi_p as *const f32,
+                    out_p as *mut f32,
+                    oc_blks,
+                    hw,
+                    gs,
+                    ge,
+                    0,
+                    hw,
+                );
+            }
+        });
+    }
+}
+
+/// Parallel ZERO-`pack_a` direct-`nChw16c` **IN-PLACE residual** 1x1 Conv (`x = x + conv1x1(inp)`).
+/// Safe & race-free because `direct_1x1_6x4_res` finishes reading `inp` before touching `x`!
+/// Eliminates all 4 `copy_from_slice` calls in `run_psa_block_s` (1.64 MB/frame!).
+#[inline]
+pub fn direct_conv1x1_add_inplace_par(
+    pool: &SpinPool,
+    input: &[f32],
+    b_packed: &[f32],
+    bias: &[f32],
+    x_inplace: &mut [f32],
+    ic_blks: usize,
+    oc_blks: usize,
+    hw: usize,
+    apply_silu: bool,
+) {
+    let n_groups = (oc_blks + 3) / 4;
+    let nt = pool.num_threads();
+    let inp_p = input.as_ptr() as usize;
+    let b_p = b_packed.as_ptr() as usize;
+    let bi_p = bias.as_ptr() as usize;
+    let x_p = x_inplace.as_mut_ptr() as usize;
+
+    if nt <= 1 {
+        unsafe {
+            direct_asm::direct_conv1x1_tile(
+                inp_p as *const f32, b_p as *const f32, bi_p as *const f32,
+                x_p as *mut f32, x_p as *const f32,
+                ic_blks, oc_blks, hw, 0, n_groups, 0, hw, apply_silu,
+            );
+        }
+        return;
+    }
+
+    if n_groups < nt {
+        let n_m = (hw + 5) / 6;
+        pool.parallel(&move |tid, n| {
+            let m_per = (n_m + n - 1) / n;
+            let sp_s = tid * m_per * 6;
+            let sp_e = ((tid + 1) * m_per * 6).min(hw);
+            if sp_s >= sp_e { return; }
+            unsafe {
+                direct_asm::direct_conv1x1_tile(
+                    inp_p as *const f32, b_p as *const f32, bi_p as *const f32,
+                    x_p as *mut f32, x_p as *const f32,
+                    ic_blks, oc_blks, hw, 0, n_groups, sp_s, sp_e, apply_silu,
+                );
+            }
+        });
+    } else {
+        pool.parallel(&move |tid, n| {
+            let g_per = (n_groups + n - 1) / n;
+            let gs = tid * g_per;
+            let ge = (gs + g_per).min(n_groups);
+            if gs >= ge { return; }
+            unsafe {
+                direct_asm::direct_conv1x1_tile(
+                    inp_p as *const f32, b_p as *const f32, bi_p as *const f32,
+                    x_p as *mut f32, x_p as *const f32,
+                    ic_blks, oc_blks, hw, gs, ge, 0, hw, apply_silu,
+                );
+            }
+        });
+    }
+}
+
 /// Parallel ZERO-`pack_a` direct-`nChw16c` 1x1 Conv.
 #[inline]
 pub fn direct_conv1x1_par(
@@ -299,6 +532,58 @@ pub fn direct_conv3x3_par(
     }
 }
 
+/// L2-weight-sharing 4-frame ZERO-copy `Concat(inp_a, inp_b) + 1x1 Conv + SiLU` (for `L21+L22.cv1`).
+#[inline]
+pub fn direct_conv1x1_concat_b4(
+    ctx: &Batch4Ctx,
+    tid: usize,
+    inp_a: &[f32],
+    ic_a: usize,
+    inp_b: &[f32],
+    ic_b: usize,
+    b_packed: &[f32],
+    bias: &[f32],
+    output: &mut [f32],
+    oc_blks: usize,
+    hw: usize,
+) {
+    let n_groups = oc_blks / 4;
+    let ia_p = inp_a.as_ptr() as usize;
+    let ib_p = inp_b.as_ptr() as usize;
+    let out_p = output.as_mut_ptr() as usize;
+
+    let frames = ctx.publish_and_gather(tid, ia_p, out_p, ib_p);
+    let n = ctx.num_streams();
+    let g_per = n_groups / n;
+    let gs = tid * g_per;
+    let ge = gs + g_per;
+    let b_p = b_packed.as_ptr();
+    let bi_p = bias.as_ptr();
+    for g in gs..ge {
+        for f in 0..4 {
+            let (fia, fo, fib) = frames[f];
+            unsafe {
+                direct_asm::direct_conv1x1_concat_tile(
+                    fia as *const f32,
+                    ic_a,
+                    fib as *const f32,
+                    ic_b,
+                    b_p,
+                    bi_p,
+                    fo as *mut f32,
+                    oc_blks,
+                    hw,
+                    g,
+                    g + 1,
+                    0,
+                    hw,
+                );
+            }
+        }
+    }
+    ctx.barrier();
+}
+
 /// L2-weight-sharing 4-frame `1x1` Conv: when weights >= 950 KB and `n_groups` is divisible by 4,
 /// each physical core pins its own weight panel(s) in private 1 MiB L2 and executes all 4 frames on them!
 #[inline]
@@ -473,14 +758,6 @@ pub fn add_inplace(dst: &mut [f32], src: &[f32]) {
     let len = dst.len().min(src.len());
     unsafe {
         ops::add_inplace_512(dst.as_mut_ptr(), src.as_ptr(), len);
-    }
-}
-
-/// Safe wrapper: 2x nearest upsample in nChw16c.
-#[inline]
-pub fn upsample_2x_nchw16c(input: &[f32], output: &mut [f32], c_blks: usize, h: usize, w: usize) {
-    unsafe {
-        ops::upsample_2x_nchw16c(input.as_ptr(), output.as_mut_ptr(), c_blks, h, w);
     }
 }
 

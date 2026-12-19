@@ -59,7 +59,7 @@ pub unsafe fn dwconv3x3_s1p1_nchw16c_range(
                     _mm512_store_ps(out_row, v);
                 }
 
-                // Interior branch-free: 4 pixels at once with 4-way interleaved SiLU!
+                // Interior branch-free: stream row-by-row (peak 20 ZMMs -> ZERO register spills!) + 4-way SiLU
                 let mut ow = 1usize;
                 while ow + 4 <= w - 1 {
                     let off = (ow - 1) * 16;
@@ -69,21 +69,6 @@ pub unsafe fn dwconv3x3_s1p1_nchw16c_range(
                     let t3 = _mm512_load_ps(r_top.add(off + 48));
                     let t4 = _mm512_load_ps(r_top.add(off + 64));
                     let t5 = _mm512_load_ps(r_top.add(off + 80));
-
-                    let m0 = _mm512_load_ps(r_mid.add(off));
-                    let m1 = _mm512_load_ps(r_mid.add(off + 16));
-                    let m2 = _mm512_load_ps(r_mid.add(off + 32));
-                    let m3 = _mm512_load_ps(r_mid.add(off + 48));
-                    let m4 = _mm512_load_ps(r_mid.add(off + 64));
-                    let m5 = _mm512_load_ps(r_mid.add(off + 80));
-
-                    let b0 = _mm512_load_ps(r_bot.add(off));
-                    let b1 = _mm512_load_ps(r_bot.add(off + 16));
-                    let b2 = _mm512_load_ps(r_bot.add(off + 32));
-                    let b3 = _mm512_load_ps(r_bot.add(off + 48));
-                    let b4 = _mm512_load_ps(r_bot.add(off + 64));
-                    let b5 = _mm512_load_ps(r_bot.add(off + 80));
-
                     let mut a0 = _mm512_fmadd_ps(t0, k0, b); let mut a1 = _mm512_fmadd_ps(t1, k0, b);
                     let mut a2 = _mm512_fmadd_ps(t2, k0, b); let mut a3 = _mm512_fmadd_ps(t3, k0, b);
                     a0 = _mm512_fmadd_ps(t1, k1, a0); a1 = _mm512_fmadd_ps(t2, k1, a1);
@@ -91,6 +76,12 @@ pub unsafe fn dwconv3x3_s1p1_nchw16c_range(
                     a0 = _mm512_fmadd_ps(t2, k2, a0); a1 = _mm512_fmadd_ps(t3, k2, a1);
                     a2 = _mm512_fmadd_ps(t4, k2, a2); a3 = _mm512_fmadd_ps(t5, k2, a3);
 
+                    let m0 = _mm512_load_ps(r_mid.add(off));
+                    let m1 = _mm512_load_ps(r_mid.add(off + 16));
+                    let m2 = _mm512_load_ps(r_mid.add(off + 32));
+                    let m3 = _mm512_load_ps(r_mid.add(off + 48));
+                    let m4 = _mm512_load_ps(r_mid.add(off + 64));
+                    let m5 = _mm512_load_ps(r_mid.add(off + 80));
                     a0 = _mm512_fmadd_ps(m0, k3, a0); a1 = _mm512_fmadd_ps(m1, k3, a1);
                     a2 = _mm512_fmadd_ps(m2, k3, a2); a3 = _mm512_fmadd_ps(m3, k3, a3);
                     a0 = _mm512_fmadd_ps(m1, k4, a0); a1 = _mm512_fmadd_ps(m2, k4, a1);
@@ -98,6 +89,12 @@ pub unsafe fn dwconv3x3_s1p1_nchw16c_range(
                     a0 = _mm512_fmadd_ps(m2, k5, a0); a1 = _mm512_fmadd_ps(m3, k5, a1);
                     a2 = _mm512_fmadd_ps(m4, k5, a2); a3 = _mm512_fmadd_ps(m5, k5, a3);
 
+                    let b0 = _mm512_load_ps(r_bot.add(off));
+                    let b1 = _mm512_load_ps(r_bot.add(off + 16));
+                    let b2 = _mm512_load_ps(r_bot.add(off + 32));
+                    let b3 = _mm512_load_ps(r_bot.add(off + 48));
+                    let b4 = _mm512_load_ps(r_bot.add(off + 64));
+                    let b5 = _mm512_load_ps(r_bot.add(off + 80));
                     a0 = _mm512_fmadd_ps(b0, k6, a0); a1 = _mm512_fmadd_ps(b1, k6, a1);
                     a2 = _mm512_fmadd_ps(b2, k6, a2); a3 = _mm512_fmadd_ps(b3, k6, a3);
                     a0 = _mm512_fmadd_ps(b1, k7, a0); a1 = _mm512_fmadd_ps(b2, k7, a1);

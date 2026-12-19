@@ -116,11 +116,10 @@ unsafe fn input_transform_4x4(
     for icb in 0..ic_blks {
         let inp = input.add(icb * in_plane);
         let vb = v_buf.add(icb * v_ic_stride);
+        let mut th = tile_start / nw;
+        let mut tw = tile_start % nw;
 
         for ti in 0..t_cnt {
-            let tile = tile_start + ti;
-            let th = tile / nw;
-            let tw = tile % nw;
             let ih0 = (th as isize) * 4 - 1;
             let iw0 = (tw as isize) * 4 - 1;
             let mut d = [zero; 36];
@@ -163,6 +162,11 @@ unsafe fn input_transform_4x4(
                     _mm512_store_ps(dst_t.add((r * 6 + c) * v_p_stride), row[c]);
                 }
             }
+            tw += 1;
+            if tw == nw {
+                tw = 0;
+                th += 1;
+            }
         }
     }
 }
@@ -193,10 +197,9 @@ unsafe fn output_transform_4x4(
         let op = output.add(ocb * out_plane);
         let rp = if residual.is_null() { core::ptr::null() } else { residual.add(ocb * out_plane) };
 
+        let mut th = tile_start / nw;
+        let mut tw = tile_start % nw;
         for ti in 0..t_cnt {
-            let tile = tile_start + ti;
-            let th = tile / nw;
-            let tw = tile % nw;
             let oh0 = th * 4;
             let ow0 = tw * 4;
             let mt = mb.add(ti * 16);
@@ -233,6 +236,11 @@ unsafe fn output_transform_4x4(
                 _mm512_store_ps(dst_r.add(16), v1);
                 _mm512_store_ps(dst_r.add(32), v2);
                 _mm512_store_ps(dst_r.add(48), v3);
+            }
+            tw += 1;
+            if tw == nw {
+                tw = 0;
+                th += 1;
             }
         }
     }

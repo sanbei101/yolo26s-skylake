@@ -1278,6 +1278,653 @@ unsafe fn epilogue_span(dst: *mut f32, res: *const f32, n_pixels: usize, apply_s
     }
 }
 
+/// Macro: execute one `c` slice for `up2x` (3 input pixels shared across 6 output pixels: (0,1), (2,3), (4,5)!).
+/// **ONLY 7 loads per 24 FMAs (1 : 3.43 compute/load — HALF the broadcasts of standard 6x4!)**.
+macro_rules! fma_6x4_up2_step {
+    ($c_off:literal, $b_off:literal) => {
+        concat!(
+            "vmovaps zmm24, [{b} + ", stringify!($b_off), " + 0]\n",
+            "vmovaps zmm25, [{b} + ", stringify!($b_off), " + 64]\n",
+            "vmovaps zmm26, [{b} + ", stringify!($b_off), " + 128]\n",
+            "vmovaps zmm27, [{b} + ", stringify!($b_off), " + 192]\n",
+            "vbroadcastss zmm28, dword ptr [{ip} + 0*64 + ", stringify!($c_off), "]\n",
+            "vbroadcastss zmm29, dword ptr [{ip} + 1*64 + ", stringify!($c_off), "]\n",
+            "vbroadcastss zmm30, dword ptr [{ip} + 2*64 + ", stringify!($c_off), "]\n",
+            "vfmadd231ps zmm0,  zmm24, zmm28\nvfmadd231ps zmm1,  zmm25, zmm28\nvfmadd231ps zmm2,  zmm26, zmm28\nvfmadd231ps zmm3,  zmm27, zmm28\n",
+            "vfmadd231ps zmm4,  zmm24, zmm28\nvfmadd231ps zmm5,  zmm25, zmm28\nvfmadd231ps zmm6,  zmm26, zmm28\nvfmadd231ps zmm7,  zmm27, zmm28\n",
+            "vfmadd231ps zmm8,  zmm24, zmm29\nvfmadd231ps zmm9,  zmm25, zmm29\nvfmadd231ps zmm10, zmm26, zmm29\nvfmadd231ps zmm11, zmm27, zmm29\n",
+            "vfmadd231ps zmm12, zmm24, zmm29\nvfmadd231ps zmm13, zmm25, zmm29\nvfmadd231ps zmm14, zmm26, zmm29\nvfmadd231ps zmm15, zmm27, zmm29\n",
+            "vfmadd231ps zmm16, zmm24, zmm30\nvfmadd231ps zmm17, zmm25, zmm30\nvfmadd231ps zmm18, zmm26, zmm30\nvfmadd231ps zmm19, zmm27, zmm30\n",
+            "vfmadd231ps zmm20, zmm24, zmm30\nvfmadd231ps zmm21, zmm25, zmm30\nvfmadd231ps zmm22, zmm26, zmm30\nvfmadd231ps zmm23, zmm27, zmm30\n",
+        )
+    };
+}
+
+/// TRIPLE-FUSED **Upsample 2x + Concat(up, skip) + 1x1 6x4 + SiLU** microkernel!
+/// Eliminates the entire `upsample_2x_nchw16c` pass (9.83 MB/frame = 39.3 MB across 4 streams!),
+/// halves `vbroadcastss` on the `up` branch, and cuts `up` cache footprint by 4x!
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx512f", enable = "fma")]
+#[inline(never)]
+pub unsafe fn direct_1x1_6x4_up2_concat_silu(
+    up_a: *const f32,
+    ic_a: usize,
+    up_plane_bytes: usize,
+    skip_b: *const f32,
+    ic_b: usize,
+    out_plane_bytes: usize,
+    b_packed: *const f32,
+    bias: *const f32,
+    out0: *mut f32,
+) {
+    let sc = &SILU_CONSTS as *const _ as *const f32;
+    let b_ptr = b_packed;
+    let args = Direct3x3Args {
+        bias,
+        out0,
+        out_plane_bytes,
+        in_plane_bytes: up_plane_bytes,
+        row_bytes: ic_b,
+    };
+    core::arch::asm!(
+        "mov {ip}, [{args} + 0]",
+        "vmovaps zmm0, [{ip} + 0]",
+        "vmovaps zmm1, [{ip} + 64]",
+        "vmovaps zmm2, [{ip} + 128]",
+        "vmovaps zmm3, [{ip} + 192]",
+        "vmovaps zmm4, zmm0",  "vmovaps zmm5, zmm1",  "vmovaps zmm6, zmm2",  "vmovaps zmm7, zmm3",
+        "vmovaps zmm8, zmm0",  "vmovaps zmm9, zmm1",  "vmovaps zmm10, zmm2", "vmovaps zmm11, zmm3",
+        "vmovaps zmm12, zmm0", "vmovaps zmm13, zmm1", "vmovaps zmm14, zmm2", "vmovaps zmm15, zmm3",
+        "vmovaps zmm16, zmm0", "vmovaps zmm17, zmm1", "vmovaps zmm18, zmm2", "vmovaps zmm19, zmm3",
+        "vmovaps zmm20, zmm0", "vmovaps zmm21, zmm1", "vmovaps zmm22, zmm2", "vmovaps zmm23, zmm3",
+
+        // Segment A: 2x-upsampled branch (3 input pixels -> 6 output pixels, 7 loads : 24 FMAs!)
+        ".p2align 5",
+        "2:",
+        "mov {ip}, {inp}",
+        "add {ip}, [{args} + 24]",
+        "prefetcht0 [{ip} + 0]",
+        "prefetcht0 [{ip} + 64]",
+        "prefetcht0 [{ip} + 128]",
+        "mov {u}, 4",
+        "mov {ip}, {inp}",
+        "3:",
+        "prefetcht0 [{b} + 1024]",
+        fma_6x4_up2_step!(0,  0),
+        fma_6x4_up2_step!(4,  256),
+        fma_6x4_up2_step!(8,  512),
+        fma_6x4_up2_step!(12, 768),
+        "add {ip}, 16",
+        "add {b}, 1024",
+        "dec {u}",
+        "jnz 3b",
+        "add {inp}, [{args} + 24]",
+        "dec {icb}",
+        "jnz 2b",
+
+        // Segment B: skip branch (standard 6x4 direct)
+        "mov {inp}, {inpb}",
+        "mov {icb}, [{args} + 32]",
+        ".p2align 5",
+        "4:",
+        "mov {ip}, {inp}",
+        "add {ip}, [{args} + 16]",
+        "prefetcht0 [{ip} + 0]",
+        "prefetcht0 [{ip} + 64]",
+        "prefetcht0 [{ip} + 128]",
+        "prefetcht0 [{ip} + 192]",
+        "prefetcht0 [{ip} + 256]",
+        "prefetcht0 [{ip} + 320]",
+        "mov {u}, 4",
+        "mov {ip}, {inp}",
+        "5:",
+        "prefetcht0 [{b} + 1024]",
+        fma_6x4_step!(0,   0,   "64"),
+        fma_6x4_step!(4,   256, "64"),
+        fma_6x4_step!(8,   512, "64"),
+        fma_6x4_step!(12,  768, "64"),
+        "add {ip}, 16",
+        "add {b}, 1024",
+        "dec {u}",
+        "jnz 5b",
+        "add {inp}, [{args} + 16]",
+        "dec {icb}",
+        "jnz 4b",
+
+        "mov {inp}, [{args} + 8]",
+        "mov {icb}, [{args} + 16]",
+        silu_store_6x4!(inp, icb),
+
+        args = in(reg) &args,
+        sc = in(reg) sc,
+        inp = inout(reg) up_a => _,
+        icb = inout(reg) ic_a => _,
+        inpb = in(reg) skip_b,
+        b = inout(reg) b_ptr => _,
+        u = out(reg) _,
+        ip = out(reg) _,
+        out("zmm0") _, out("zmm1") _, out("zmm2") _, out("zmm3") _,
+        out("zmm4") _, out("zmm5") _, out("zmm6") _, out("zmm7") _,
+        out("zmm8") _, out("zmm9") _, out("zmm10") _, out("zmm11") _,
+        out("zmm12") _, out("zmm13") _, out("zmm14") _, out("zmm15") _,
+        out("zmm16") _, out("zmm17") _, out("zmm18") _, out("zmm19") _,
+        out("zmm20") _, out("zmm21") _, out("zmm22") _, out("zmm23") _,
+        out("zmm24") _, out("zmm25") _, out("zmm26") _, out("zmm27") _,
+        out("zmm28") _, out("zmm29") _, out("zmm30") _, out("zmm31") _,
+        options(nostack),
+    );
+}
+
+/// Triple-fused `Upsample 2x + Concat(up, skip) + 1x1 + SiLU` tile driver (`oc_blks % 4 == 0`, `ow % 2 == 0`).
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx512f", enable = "fma")]
+pub unsafe fn direct_conv1x1_up2_concat_tile(
+    up_a: *const f32,
+    ic_a: usize,
+    h_up: usize,
+    w_up: usize,
+    skip_b: *const f32,
+    ic_b: usize,
+    b_packed: *const f32,
+    bias: *const f32,
+    output: *mut f32,
+    oc_blks: usize,
+    oc_grp_start: usize,
+    oc_grp_end: usize,
+    iy_start: usize,
+    iy_end: usize,
+) {
+    let ow = w_up * 2;
+    let oh = h_up * 2;
+    let up_plane = h_up * w_up * 16;
+    let up_plane_bytes = up_plane * 4;
+    let out_plane = oh * ow * 16;
+    let out_plane_bytes = out_plane * 4;
+    let k_total = (ic_a + ic_b) * 16;
+    let grp_end_4 = oc_grp_end.min(oc_blks / 4);
+
+    // Keep `up[iy]` and `skip[2*iy..2*iy+2]` hot in 1 MiB L2 across ALL output channel groups!
+    for iy in iy_start..iy_end {
+        let up_row_off = iy * w_up * 16;
+        for g in oc_grp_start..grp_end_4 {
+            let ocb = g * 4;
+            let bg = b_packed.add(ocb * k_total * 16);
+            let bp = bias.add(ocb * 16);
+            let op = output.add(ocb * out_plane);
+
+            for dy in 0..2 {
+                let oy = iy * 2 + dy;
+                let sk_row_off = oy * ow * 16;
+                let mut ox = 0usize;
+                while ox + 6 <= ow {
+                    let ix = ox / 2;
+                    direct_1x1_6x4_up2_concat_silu(
+                        up_a.add(up_row_off + ix * 16), ic_a, up_plane_bytes,
+                        skip_b.add(sk_row_off + ox * 16), ic_b, out_plane_bytes,
+                        bg, bp, op.add(sk_row_off + ox * 16),
+                    );
+                    ox += 6;
+                }
+                // Even-pair tail (handles 4 px for L13 w=40, 2 px for L16 w=80!)
+                while ox + 2 <= ow {
+                    let ix = ox / 2;
+                    let mut a00 = _mm512_load_ps(bp); let mut a01 = _mm512_load_ps(bp.add(16));
+                    let mut a02 = _mm512_load_ps(bp.add(32)); let mut a03 = _mm512_load_ps(bp.add(48));
+                    let mut a10 = a00; let mut a11 = a01; let mut a12 = a02; let mut a13 = a03;
+                    for icb in 0..ic_a {
+                        let ip = up_a.add(icb * up_plane + up_row_off + ix * 16);
+                        let wb = bg.add(icb * 16 * 64);
+                        for c in 0..16 {
+                            let x = _mm512_set1_ps(*ip.add(c));
+                            let w0 = _mm512_load_ps(wb.add(c * 64 + 0));
+                            let w1 = _mm512_load_ps(wb.add(c * 64 + 16));
+                            let w2 = _mm512_load_ps(wb.add(c * 64 + 32));
+                            let w3 = _mm512_load_ps(wb.add(c * 64 + 48));
+                            a00 = _mm512_fmadd_ps(x, w0, a00); a01 = _mm512_fmadd_ps(x, w1, a01);
+                            a02 = _mm512_fmadd_ps(x, w2, a02); a03 = _mm512_fmadd_ps(x, w3, a03);
+                            a10 = _mm512_fmadd_ps(x, w0, a10); a11 = _mm512_fmadd_ps(x, w1, a11);
+                            a12 = _mm512_fmadd_ps(x, w2, a12); a13 = _mm512_fmadd_ps(x, w3, a13);
+                        }
+                    }
+                    for icb in 0..ic_b {
+                        let ip = skip_b.add(icb * out_plane + sk_row_off + ox * 16);
+                        let wb = bg.add((ic_a + icb) * 16 * 64);
+                        for c in 0..16 {
+                            let x0 = _mm512_set1_ps(*ip.add(c));
+                            let x1 = _mm512_set1_ps(*ip.add(16 + c));
+                            let w0 = _mm512_load_ps(wb.add(c * 64 + 0));
+                            let w1 = _mm512_load_ps(wb.add(c * 64 + 16));
+                            let w2 = _mm512_load_ps(wb.add(c * 64 + 32));
+                            let w3 = _mm512_load_ps(wb.add(c * 64 + 48));
+                            a00 = _mm512_fmadd_ps(x0, w0, a00); a01 = _mm512_fmadd_ps(x0, w1, a01);
+                            a02 = _mm512_fmadd_ps(x0, w2, a02); a03 = _mm512_fmadd_ps(x0, w3, a03);
+                            a10 = _mm512_fmadd_ps(x1, w0, a10); a11 = _mm512_fmadd_ps(x1, w1, a11);
+                            a12 = _mm512_fmadd_ps(x1, w2, a12); a13 = _mm512_fmadd_ps(x1, w3, a13);
+                        }
+                    }
+                    let s0 = silu_4x_512(a00, a01, a02, a03);
+                    let s1 = silu_4x_512(a10, a11, a12, a13);
+                    _mm512_store_ps(op.add(0 * out_plane + sk_row_off + ox * 16), s0[0]);
+                    _mm512_store_ps(op.add(1 * out_plane + sk_row_off + ox * 16), s0[1]);
+                    _mm512_store_ps(op.add(2 * out_plane + sk_row_off + ox * 16), s0[2]);
+                    _mm512_store_ps(op.add(3 * out_plane + sk_row_off + ox * 16), s0[3]);
+                    _mm512_store_ps(op.add(0 * out_plane + sk_row_off + (ox + 1) * 16), s1[0]);
+                    _mm512_store_ps(op.add(1 * out_plane + sk_row_off + (ox + 1) * 16), s1[1]);
+                    _mm512_store_ps(op.add(2 * out_plane + sk_row_off + (ox + 1) * 16), s1[2]);
+                    _mm512_store_ps(op.add(3 * out_plane + sk_row_off + (ox + 1) * 16), s1[3]);
+                    ox += 2;
+                }
+            }
+        }
+    }
+}
+
+/// Zero-copy `Concat(A, B) + 1x1 6x4 + FUSED SiLU` microkernel!
+/// Runs `ic_a` blocks from `inp_a`, then seamlessly switches `inp` to `inp_b` for `ic_b` blocks
+/// (eliminates 10.65 MB/frame = 42.6 MB across 4 streams of `copy_from_slice` at L12/L15/L18/L21!).
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx512f", enable = "fma")]
+#[inline(never)]
+pub unsafe fn direct_1x1_6x4_concat_silu(
+    inp_a: *const f32,
+    ic_a: usize,
+    inp_b: *const f32,
+    ic_b: usize,
+    b_packed: *const f32,
+    bias: *const f32,
+    out0: *mut f32,
+    out_plane_bytes: usize,
+    in_plane_bytes: usize,
+) {
+    let sc = &SILU_CONSTS as *const _ as *const f32;
+    let b_ptr = b_packed;
+    core::arch::asm!(
+        "vmovaps zmm0, [{bias} + 0]",
+        "vmovaps zmm1, [{bias} + 64]",
+        "vmovaps zmm2, [{bias} + 128]",
+        "vmovaps zmm3, [{bias} + 192]",
+        "vmovaps zmm4, zmm0",  "vmovaps zmm5, zmm1",  "vmovaps zmm6, zmm2",  "vmovaps zmm7, zmm3",
+        "vmovaps zmm8, zmm0",  "vmovaps zmm9, zmm1",  "vmovaps zmm10, zmm2", "vmovaps zmm11, zmm3",
+        "vmovaps zmm12, zmm0", "vmovaps zmm13, zmm1", "vmovaps zmm14, zmm2", "vmovaps zmm15, zmm3",
+        "vmovaps zmm16, zmm0", "vmovaps zmm17, zmm1", "vmovaps zmm18, zmm2", "vmovaps zmm19, zmm3",
+        "vmovaps zmm20, zmm0", "vmovaps zmm21, zmm1", "vmovaps zmm22, zmm2", "vmovaps zmm23, zmm3",
+
+        // Segment A
+        ".p2align 5",
+        "2:",
+        "lea {ip}, [{inp} + {in_plane}]",
+        "prefetcht0 [{ip} + 0]",
+        "prefetcht0 [{ip} + 64]",
+        "prefetcht0 [{ip} + 128]",
+        "prefetcht0 [{ip} + 192]",
+        "prefetcht0 [{ip} + 256]",
+        "prefetcht0 [{ip} + 320]",
+        "mov {u}, 4",
+        "mov {ip}, {inp}",
+        "3:",
+        "prefetcht0 [{b} + 1024]",
+        fma_6x4_step!(0,   0,   "64"),
+        fma_6x4_step!(4,   256, "64"),
+        fma_6x4_step!(8,   512, "64"),
+        fma_6x4_step!(12,  768, "64"),
+        "add {ip}, 16",
+        "add {b}, 1024",
+        "dec {u}",
+        "jnz 3b",
+        "add {inp}, {in_plane}",
+        "dec {icb}",
+        "jnz 2b",
+
+        // Segment B (in-place switch, ZERO copy!)
+        "mov {inp}, {inpb}",
+        "mov {icb}, {icbb}",
+        ".p2align 5",
+        "4:",
+        "lea {ip}, [{inp} + {in_plane}]",
+        "prefetcht0 [{ip} + 0]",
+        "prefetcht0 [{ip} + 64]",
+        "prefetcht0 [{ip} + 128]",
+        "prefetcht0 [{ip} + 192]",
+        "prefetcht0 [{ip} + 256]",
+        "prefetcht0 [{ip} + 320]",
+        "mov {u}, 4",
+        "mov {ip}, {inp}",
+        "5:",
+        "prefetcht0 [{b} + 1024]",
+        fma_6x4_step!(0,   0,   "64"),
+        fma_6x4_step!(4,   256, "64"),
+        fma_6x4_step!(8,   512, "64"),
+        fma_6x4_step!(12,  768, "64"),
+        "add {ip}, 16",
+        "add {b}, 1024",
+        "dec {u}",
+        "jnz 5b",
+        "add {inp}, {in_plane}",
+        "dec {icb}",
+        "jnz 4b",
+
+        silu_store_6x4!(o0, out_plane),
+
+        bias = in(reg) bias,
+        sc = in(reg) sc,
+        inp = inout(reg) inp_a => _,
+        icb = inout(reg) ic_a => _,
+        inpb = in(reg) inp_b,
+        icbb = in(reg) ic_b,
+        b = inout(reg) b_ptr => _,
+        o0 = inout(reg) out0 => _,
+        out_plane = in(reg) out_plane_bytes,
+        in_plane = in(reg) in_plane_bytes,
+        u = out(reg) _,
+        ip = out(reg) _,
+        out("zmm0") _, out("zmm1") _, out("zmm2") _, out("zmm3") _,
+        out("zmm4") _, out("zmm5") _, out("zmm6") _, out("zmm7") _,
+        out("zmm8") _, out("zmm9") _, out("zmm10") _, out("zmm11") _,
+        out("zmm12") _, out("zmm13") _, out("zmm14") _, out("zmm15") _,
+        out("zmm16") _, out("zmm17") _, out("zmm18") _, out("zmm19") _,
+        out("zmm20") _, out("zmm21") _, out("zmm22") _, out("zmm23") _,
+        out("zmm24") _, out("zmm25") _, out("zmm26") _, out("zmm27") _,
+        out("zmm28") _, out("zmm29") _, out("zmm30") _, out("zmm31") _,
+        options(nostack),
+    );
+}
+
+/// Zero-copy `Concat(A, B) + 1x1` Conv tile driver (SiLU fused, `oc_blks % 4 == 0`).
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx512f", enable = "fma")]
+pub unsafe fn direct_conv1x1_concat_tile(
+    inp_a: *const f32,
+    ic_a: usize,
+    inp_b: *const f32,
+    ic_b: usize,
+    b_packed: *const f32,
+    bias: *const f32,
+    output: *mut f32,
+    oc_blks: usize,
+    hw: usize,
+    oc_grp_start: usize,
+    oc_grp_end: usize,
+    sp_start: usize,
+    sp_end: usize,
+) {
+    let ic_total = ic_a + ic_b;
+    let k_total = ic_total * 16;
+    let out_plane = hw * 16;
+    let in_plane_bytes = out_plane * 4;
+    let grp_end_4 = oc_grp_end.min(oc_blks / 4);
+
+    const SP_BLK: usize = 96;
+    let mut sp_blk = sp_start;
+    while sp_blk < sp_end {
+        let sp_blk_end = (sp_blk + SP_BLK).min(sp_end);
+        for g in oc_grp_start..grp_end_4 {
+            let ocb = g * 4;
+            let bg = b_packed.add(ocb * k_total * 16);
+            let bp = bias.add(ocb * 16);
+            let op = output.add(ocb * out_plane);
+
+            let mut sp = sp_blk;
+            while sp + 6 <= sp_blk_end {
+                direct_1x1_6x4_concat_silu(
+                    inp_a.add(sp * 16), ic_a, inp_b.add(sp * 16), ic_b,
+                    bg, bp, op.add(sp * 16), in_plane_bytes, in_plane_bytes,
+                );
+                sp += 6;
+            }
+            while sp < sp_blk_end {
+                let mut a0 = _mm512_load_ps(bp);
+                let mut a1 = _mm512_load_ps(bp.add(16));
+                let mut a2 = _mm512_load_ps(bp.add(32));
+                let mut a3 = _mm512_load_ps(bp.add(48));
+                let z = _mm512_setzero_ps();
+                let mut b0 = z; let mut b1 = z; let mut b2 = z; let mut b3 = z;
+                let mut c0 = z; let mut c1 = z; let mut c2 = z; let mut c3 = z;
+                let mut d0 = z; let mut d1 = z; let mut d2 = z; let mut d3 = z;
+                for seg in 0..2 {
+                    let (src, cnt, base_icb) = if seg == 0 { (inp_a, ic_a, 0) } else { (inp_b, ic_b, ic_a) };
+                    for icb in 0..cnt {
+                        let ip = src.add(icb * out_plane + sp * 16);
+                        let wb = bg.add((base_icb + icb) * 16 * 64);
+                        let mut c = 0;
+                        while c < 16 {
+                            let x0 = _mm512_set1_ps(*ip.add(c + 0));
+                            a0 = _mm512_fmadd_ps(x0, _mm512_load_ps(wb.add((c + 0) * 64 + 0)), a0);
+                            a1 = _mm512_fmadd_ps(x0, _mm512_load_ps(wb.add((c + 0) * 64 + 16)), a1);
+                            a2 = _mm512_fmadd_ps(x0, _mm512_load_ps(wb.add((c + 0) * 64 + 32)), a2);
+                            a3 = _mm512_fmadd_ps(x0, _mm512_load_ps(wb.add((c + 0) * 64 + 48)), a3);
+                            let x1 = _mm512_set1_ps(*ip.add(c + 1));
+                            b0 = _mm512_fmadd_ps(x1, _mm512_load_ps(wb.add((c + 1) * 64 + 0)), b0);
+                            b1 = _mm512_fmadd_ps(x1, _mm512_load_ps(wb.add((c + 1) * 64 + 16)), b1);
+                            b2 = _mm512_fmadd_ps(x1, _mm512_load_ps(wb.add((c + 1) * 64 + 32)), b2);
+                            b3 = _mm512_fmadd_ps(x1, _mm512_load_ps(wb.add((c + 1) * 64 + 48)), b3);
+                            let x2 = _mm512_set1_ps(*ip.add(c + 2));
+                            c0 = _mm512_fmadd_ps(x2, _mm512_load_ps(wb.add((c + 2) * 64 + 0)), c0);
+                            c1 = _mm512_fmadd_ps(x2, _mm512_load_ps(wb.add((c + 2) * 64 + 16)), c1);
+                            c2 = _mm512_fmadd_ps(x2, _mm512_load_ps(wb.add((c + 2) * 64 + 32)), c2);
+                            c3 = _mm512_fmadd_ps(x2, _mm512_load_ps(wb.add((c + 2) * 64 + 48)), c3);
+                            let x3 = _mm512_set1_ps(*ip.add(c + 3));
+                            d0 = _mm512_fmadd_ps(x3, _mm512_load_ps(wb.add((c + 3) * 64 + 0)), d0);
+                            d1 = _mm512_fmadd_ps(x3, _mm512_load_ps(wb.add((c + 3) * 64 + 16)), d1);
+                            d2 = _mm512_fmadd_ps(x3, _mm512_load_ps(wb.add((c + 3) * 64 + 32)), d2);
+                            d3 = _mm512_fmadd_ps(x3, _mm512_load_ps(wb.add((c + 3) * 64 + 48)), d3);
+                            c += 4;
+                        }
+                    }
+                }
+                let s = silu_4x_512(
+                    _mm512_add_ps(_mm512_add_ps(a0, b0), _mm512_add_ps(c0, d0)),
+                    _mm512_add_ps(_mm512_add_ps(a1, b1), _mm512_add_ps(c1, d1)),
+                    _mm512_add_ps(_mm512_add_ps(a2, b2), _mm512_add_ps(c2, d2)),
+                    _mm512_add_ps(_mm512_add_ps(a3, b3), _mm512_add_ps(c3, d3)),
+                );
+                _mm512_store_ps(op.add(0 * out_plane + sp * 16), s[0]);
+                _mm512_store_ps(op.add(1 * out_plane + sp * 16), s[1]);
+                _mm512_store_ps(op.add(2 * out_plane + sp * 16), s[2]);
+                _mm512_store_ps(op.add(3 * out_plane + sp * 16), s[3]);
+                sp += 1;
+            }
+        }
+        sp_blk = sp_blk_end;
+    }
+}
+
+/// Zero-copy `Concat(A, B) + 1x1` Conv with fused `SiLU` + `residual` helper for `direct_1x1_6x4_res`.
+/// Safe when `out0 == res0` (reads `res` ONLY after all `ic_blks` finish reading `inp`!).
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx512f", enable = "fma")]
+#[inline(never)]
+pub unsafe fn direct_1x1_6x4_res(
+    inp: *const f32,
+    b_packed: *const f32,
+    bias: *const f32,
+    out0: *mut f32,
+    res0: *const f32,
+    out_plane_bytes: usize,
+    ic_blks: usize,
+    in_plane_bytes: usize,
+    apply_silu: bool,
+) {
+    let sc = &SILU_CONSTS as *const _ as *const f32;
+    let args = Direct3x3Args {
+        bias,
+        out0,
+        out_plane_bytes,
+        in_plane_bytes,
+        row_bytes: res0 as usize,
+    };
+    if apply_silu {
+        core::arch::asm!(
+            "mov {ip}, [{args} + 0]",
+            "vmovaps zmm0, [{ip} + 0]",
+            "vmovaps zmm1, [{ip} + 64]",
+            "vmovaps zmm2, [{ip} + 128]",
+            "vmovaps zmm3, [{ip} + 192]",
+            "vmovaps zmm4, zmm0",  "vmovaps zmm5, zmm1",  "vmovaps zmm6, zmm2",  "vmovaps zmm7, zmm3",
+            "vmovaps zmm8, zmm0",  "vmovaps zmm9, zmm1",  "vmovaps zmm10, zmm2", "vmovaps zmm11, zmm3",
+            "vmovaps zmm12, zmm0", "vmovaps zmm13, zmm1", "vmovaps zmm14, zmm2", "vmovaps zmm15, zmm3",
+            "vmovaps zmm16, zmm0", "vmovaps zmm17, zmm1", "vmovaps zmm18, zmm2", "vmovaps zmm19, zmm3",
+            "vmovaps zmm20, zmm0", "vmovaps zmm21, zmm1", "vmovaps zmm22, zmm2", "vmovaps zmm23, zmm3",
+            ".p2align 5",
+            "2:",
+            "lea {ip}, [{inp} + {in_plane}]",
+            "prefetcht0 [{ip} + 0]", "prefetcht0 [{ip} + 64]", "prefetcht0 [{ip} + 128]",
+            "prefetcht0 [{ip} + 192]", "prefetcht0 [{ip} + 256]", "prefetcht0 [{ip} + 320]",
+            "mov {u}, 4",
+            "mov {ip}, {inp}",
+            "3:",
+            "prefetcht0 [{b} + 1024]",
+            fma_6x4_step!(0,   0,   "64"),
+            fma_6x4_step!(4,   256, "64"),
+            fma_6x4_step!(8,   512, "64"),
+            fma_6x4_step!(12,  768, "64"),
+            "add {ip}, 16",
+            "add {b}, 1024",
+            "dec {u}",
+            "jnz 3b",
+            "add {inp}, {in_plane}",
+            "dec {icb}",
+            "jnz 2b",
+            // In-register SiLU then add residual!
+            silu_2_asm!("zmm0", "zmm1", "zmm24", "zmm25", "zmm26", "zmm27", "zmm28", "zmm29"),
+            silu_2_asm!("zmm2", "zmm3", "zmm24", "zmm25", "zmm26", "zmm27", "zmm28", "zmm29"),
+            "mov {inp}, [{args} + 32]", // res0
+            "mov {u}, [{args} + 8]",    // out0
+            "mov {ip}, [{args} + 16]",  // out_plane
+            "vaddps zmm0, zmm0, [{inp} + 0*64]",
+            "vmovaps [{u} + 0*64], zmm0",
+            "add {inp}, {ip}", "add {u}, {ip}",
+            "vaddps zmm1, zmm1, [{inp} + 0*64]",
+            "vmovaps [{u} + 0*64], zmm1",
+            "add {inp}, {ip}", "add {u}, {ip}",
+            "vaddps zmm2, zmm2, [{inp} + 0*64]",
+            "vmovaps [{u} + 0*64], zmm2",
+            "add {inp}, {ip}", "add {u}, {ip}",
+            "vaddps zmm3, zmm3, [{inp} + 0*64]",
+            "vmovaps [{u} + 0*64], zmm3",
+            silu_4_asm!("zmm4",  "zmm5",  "zmm6",  "zmm7",  "zmm24", "zmm25", "zmm26", "zmm27", "zmm28", "zmm29", "zmm30", "zmm31", "zmm0", "zmm1", "zmm2", "zmm3"),
+            silu_4_asm!("zmm8",  "zmm9",  "zmm10", "zmm11", "zmm24", "zmm25", "zmm26", "zmm27", "zmm28", "zmm29", "zmm30", "zmm31", "zmm0", "zmm1", "zmm2", "zmm3"),
+            silu_4_asm!("zmm12", "zmm13", "zmm14", "zmm15", "zmm24", "zmm25", "zmm26", "zmm27", "zmm28", "zmm29", "zmm30", "zmm31", "zmm0", "zmm1", "zmm2", "zmm3"),
+            silu_4_asm!("zmm16", "zmm17", "zmm18", "zmm19", "zmm24", "zmm25", "zmm26", "zmm27", "zmm28", "zmm29", "zmm30", "zmm31", "zmm0", "zmm1", "zmm2", "zmm3"),
+            silu_4_asm!("zmm20", "zmm21", "zmm22", "zmm23", "zmm24", "zmm25", "zmm26", "zmm27", "zmm28", "zmm29", "zmm30", "zmm31", "zmm0", "zmm1", "zmm2", "zmm3"),
+            "vaddps zmm7, zmm7, [{inp} + 1*64]",   "vaddps zmm11, zmm11, [{inp} + 2*64]",
+            "vaddps zmm15, zmm15, [{inp} + 3*64]", "vaddps zmm19, zmm19, [{inp} + 4*64]", "vaddps zmm23, zmm23, [{inp} + 5*64]",
+            "vmovaps [{u} + 1*64], zmm7",  "vmovaps [{u} + 2*64], zmm11",
+            "vmovaps [{u} + 3*64], zmm15", "vmovaps [{u} + 4*64], zmm19", "vmovaps [{u} + 5*64], zmm23",
+            "sub {inp}, {ip}", "sub {u}, {ip}",
+            "vaddps zmm6, zmm6, [{inp} + 1*64]",   "vaddps zmm10, zmm10, [{inp} + 2*64]",
+            "vaddps zmm14, zmm14, [{inp} + 3*64]", "vaddps zmm18, zmm18, [{inp} + 4*64]", "vaddps zmm22, zmm22, [{inp} + 5*64]",
+            "vmovaps [{u} + 1*64], zmm6",  "vmovaps [{u} + 2*64], zmm10",
+            "vmovaps [{u} + 3*64], zmm14", "vmovaps [{u} + 4*64], zmm18", "vmovaps [{u} + 5*64], zmm22",
+            "sub {inp}, {ip}", "sub {u}, {ip}",
+            "vaddps zmm5, zmm5, [{inp} + 1*64]",   "vaddps zmm9, zmm9, [{inp} + 2*64]",
+            "vaddps zmm13, zmm13, [{inp} + 3*64]", "vaddps zmm17, zmm17, [{inp} + 4*64]", "vaddps zmm21, zmm21, [{inp} + 5*64]",
+            "vmovaps [{u} + 1*64], zmm5",  "vmovaps [{u} + 2*64], zmm9",
+            "vmovaps [{u} + 3*64], zmm13", "vmovaps [{u} + 4*64], zmm17", "vmovaps [{u} + 5*64], zmm21",
+            "sub {inp}, {ip}", "sub {u}, {ip}",
+            "vaddps zmm4, zmm4, [{inp} + 1*64]",   "vaddps zmm8, zmm8, [{inp} + 2*64]",
+            "vaddps zmm12, zmm12, [{inp} + 3*64]", "vaddps zmm16, zmm16, [{inp} + 4*64]", "vaddps zmm20, zmm20, [{inp} + 5*64]",
+            "vmovaps [{u} + 1*64], zmm4",  "vmovaps [{u} + 2*64], zmm8",
+            "vmovaps [{u} + 3*64], zmm12", "vmovaps [{u} + 4*64], zmm16", "vmovaps [{u} + 5*64], zmm20",
+            args = in(reg) &args,
+            sc = in(reg) sc,
+            inp = inout(reg) inp => _,
+            b = inout(reg) b_packed => _,
+            icb = inout(reg) ic_blks => _,
+            in_plane = in(reg) in_plane_bytes,
+            u = out(reg) _,
+            ip = out(reg) _,
+            out("zmm0") _, out("zmm1") _, out("zmm2") _, out("zmm3") _,
+            out("zmm4") _, out("zmm5") _, out("zmm6") _, out("zmm7") _,
+            out("zmm8") _, out("zmm9") _, out("zmm10") _, out("zmm11") _,
+            out("zmm12") _, out("zmm13") _, out("zmm14") _, out("zmm15") _,
+            out("zmm16") _, out("zmm17") _, out("zmm18") _, out("zmm19") _,
+            out("zmm20") _, out("zmm21") _, out("zmm22") _, out("zmm23") _,
+            out("zmm24") _, out("zmm25") _, out("zmm26") _, out("zmm27") _,
+            out("zmm28") _, out("zmm29") _, out("zmm30") _, out("zmm31") _,
+            options(nostack),
+        );
+    } else {
+        core::arch::asm!(
+            "mov {ip}, [{args} + 0]",
+            "vmovaps zmm0, [{ip} + 0]",
+            "vmovaps zmm1, [{ip} + 64]",
+            "vmovaps zmm2, [{ip} + 128]",
+            "vmovaps zmm3, [{ip} + 192]",
+            "vmovaps zmm4, zmm0",  "vmovaps zmm5, zmm1",  "vmovaps zmm6, zmm2",  "vmovaps zmm7, zmm3",
+            "vmovaps zmm8, zmm0",  "vmovaps zmm9, zmm1",  "vmovaps zmm10, zmm2", "vmovaps zmm11, zmm3",
+            "vmovaps zmm12, zmm0", "vmovaps zmm13, zmm1", "vmovaps zmm14, zmm2", "vmovaps zmm15, zmm3",
+            "vmovaps zmm16, zmm0", "vmovaps zmm17, zmm1", "vmovaps zmm18, zmm2", "vmovaps zmm19, zmm3",
+            "vmovaps zmm20, zmm0", "vmovaps zmm21, zmm1", "vmovaps zmm22, zmm2", "vmovaps zmm23, zmm3",
+            ".p2align 5",
+            "2:",
+            "lea {ip}, [{inp} + {in_plane}]",
+            "prefetcht0 [{ip} + 0]", "prefetcht0 [{ip} + 64]", "prefetcht0 [{ip} + 128]",
+            "prefetcht0 [{ip} + 192]", "prefetcht0 [{ip} + 256]", "prefetcht0 [{ip} + 320]",
+            "mov {u}, 4",
+            "mov {ip}, {inp}",
+            "3:",
+            "prefetcht0 [{b} + 1024]",
+            fma_6x4_step!(0,   0,   "64"),
+            fma_6x4_step!(4,   256, "64"),
+            fma_6x4_step!(8,   512, "64"),
+            fma_6x4_step!(12,  768, "64"),
+            "add {ip}, 16",
+            "add {b}, 1024",
+            "dec {u}",
+            "jnz 3b",
+            "add {inp}, {in_plane}",
+            "dec {icb}",
+            "jnz 2b",
+            "mov {inp}, [{args} + 32]", // res0
+            "mov {u}, [{args} + 8]",    // out0
+            "mov {ip}, [{args} + 16]",  // out_plane
+            "vaddps zmm0, zmm0, [{inp} + 0*64]",   "vaddps zmm4, zmm4, [{inp} + 1*64]",
+            "vaddps zmm8, zmm8, [{inp} + 2*64]",   "vaddps zmm12, zmm12, [{inp} + 3*64]",
+            "vaddps zmm16, zmm16, [{inp} + 4*64]", "vaddps zmm20, zmm20, [{inp} + 5*64]",
+            "vmovaps [{u} + 0*64], zmm0",  "vmovaps [{u} + 1*64], zmm4",
+            "vmovaps [{u} + 2*64], zmm8",  "vmovaps [{u} + 3*64], zmm12",
+            "vmovaps [{u} + 4*64], zmm16", "vmovaps [{u} + 5*64], zmm20",
+            "add {inp}, {ip}", "add {u}, {ip}",
+            "vaddps zmm1, zmm1, [{inp} + 0*64]",   "vaddps zmm5, zmm5, [{inp} + 1*64]",
+            "vaddps zmm9, zmm9, [{inp} + 2*64]",   "vaddps zmm13, zmm13, [{inp} + 3*64]",
+            "vaddps zmm17, zmm17, [{inp} + 4*64]", "vaddps zmm21, zmm21, [{inp} + 5*64]",
+            "vmovaps [{u} + 0*64], zmm1",  "vmovaps [{u} + 1*64], zmm5",
+            "vmovaps [{u} + 2*64], zmm9",  "vmovaps [{u} + 3*64], zmm13",
+            "vmovaps [{u} + 4*64], zmm17", "vmovaps [{u} + 5*64], zmm21",
+            "add {inp}, {ip}", "add {u}, {ip}",
+            "vaddps zmm2, zmm2, [{inp} + 0*64]",   "vaddps zmm6, zmm6, [{inp} + 1*64]",
+            "vaddps zmm10, zmm10, [{inp} + 2*64]", "vaddps zmm14, zmm14, [{inp} + 3*64]",
+            "vaddps zmm18, zmm18, [{inp} + 4*64]", "vaddps zmm22, zmm22, [{inp} + 5*64]",
+            "vmovaps [{u} + 0*64], zmm2",  "vmovaps [{u} + 1*64], zmm6",
+            "vmovaps [{u} + 2*64], zmm10", "vmovaps [{u} + 3*64], zmm14",
+            "vmovaps [{u} + 4*64], zmm18", "vmovaps [{u} + 5*64], zmm22",
+            "add {inp}, {ip}", "add {u}, {ip}",
+            "vaddps zmm3, zmm3, [{inp} + 0*64]",   "vaddps zmm7, zmm7, [{inp} + 1*64]",
+            "vaddps zmm11, zmm11, [{inp} + 2*64]", "vaddps zmm15, zmm15, [{inp} + 3*64]",
+            "vaddps zmm19, zmm19, [{inp} + 4*64]", "vaddps zmm23, zmm23, [{inp} + 5*64]",
+            "vmovaps [{u} + 0*64], zmm3",  "vmovaps [{u} + 1*64], zmm7",
+            "vmovaps [{u} + 2*64], zmm11", "vmovaps [{u} + 3*64], zmm15",
+            "vmovaps [{u} + 4*64], zmm19", "vmovaps [{u} + 5*64], zmm23",
+            args = in(reg) &args,
+            inp = inout(reg) inp => _,
+            b = inout(reg) b_packed => _,
+            icb = inout(reg) ic_blks => _,
+            in_plane = in(reg) in_plane_bytes,
+            u = out(reg) _,
+            ip = out(reg) _,
+            out("zmm0") _, out("zmm1") _, out("zmm2") _, out("zmm3") _,
+            out("zmm4") _, out("zmm5") _, out("zmm6") _, out("zmm7") _,
+            out("zmm8") _, out("zmm9") _, out("zmm10") _, out("zmm11") _,
+            out("zmm12") _, out("zmm13") _, out("zmm14") _, out("zmm15") _,
+            out("zmm16") _, out("zmm17") _, out("zmm18") _, out("zmm19") _,
+            out("zmm20") _, out("zmm21") _, out("zmm22") _, out("zmm23") _,
+            out("zmm24") _, out("zmm25") _, out("zmm26") _, out("zmm27") _,
+            out("zmm28") _, out("zmm29") _, out("zmm30") _, out("zmm31") _,
+            options(nostack),
+        );
+    }
+}
+
 /// Direct `nChw16c` **1x1** Conv tile driver (ZERO `pack_a`, ZERO `c_panel`!).
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512f", enable = "fma")]
@@ -1321,15 +1968,19 @@ pub unsafe fn direct_conv1x1_tile(
                     direct_1x1_6x4_silu(input.add(sp * 16), bg, bp, op.add(sp * 16), in_plane_bytes, ic_blks, in_plane_bytes);
                     sp += 6;
                 }
+            } else if !rp.is_null() {
+                // Fused in-register residual add (+ optional SiLU), ZERO L1d roundtrip, alias-safe (`op == rp`)!
+                while sp + 6 <= sp_blk_end {
+                    direct_1x1_6x4_res(
+                        input.add(sp * 16), bg, bp,
+                        op.add(sp * 16), rp.add(sp * 16),
+                        in_plane_bytes, ic_blks, in_plane_bytes, apply_silu,
+                    );
+                    sp += 6;
+                }
             } else {
                 while sp + 6 <= sp_blk_end {
                     direct_1x1_6x4(input.add(sp * 16), bg, bp, op.add(sp * 16), in_plane_bytes, ic_blks, in_plane_bytes);
-                    if apply_silu || !rp.is_null() {
-                        for r in 0..4 {
-                            let rpr = if rp.is_null() { core::ptr::null() } else { rp.add(r * out_plane + sp * 16) };
-                            epilogue_span(op.add(r * out_plane + sp * 16), rpr, 6, apply_silu);
-                        }
-                    }
                     sp += 6;
                 }
             }

@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 use crate::kernel::{
-    self, add_inplace, maxpool5x5_s1p2_nchw16c, upsample_2x_nchw16c, AlignedF32, Batch4Ctx, SpinPool,
+    self, add_inplace, maxpool5x5_s1p2_nchw16c, AlignedF32, Batch4Ctx, SpinPool,
 };
 use crate::weights::RawWeights;
 
@@ -550,14 +550,20 @@ fn run_psa_block_s<S: Fn()>(
     );
     run_dw(pool, &psa.pe, v_nchw16c, pe_out, h, w, false);
     add_inplace(&mut attn_out[..c_len], &pe_out[..c_len]);
-    // proj(attn_out) + x -> pe_out, then copy to x
-    run_conv_sync(pool, &psa.proj, &attn_out[..c_len], pe_out, Some(x_slice), h, w, false, sync, b4);
-    x_slice.copy_from_slice(&pe_out[..c_len]);
+    // proj(attn_out) + x -> IN-PLACE into x (ZERO copy_from_slice, ZERO L1d roundtrip!)
+    sync();
+    kernel::direct_conv1x1_add_inplace_par(
+        pool, &attn_out[..c_len], psa.proj.w.as_slice(), psa.proj.b.as_slice(),
+        x_slice, psa.proj.ic_blks, psa.proj.oc_blks, n, false,
+    );
 
-    // FFN: x = x + ffn1(silu(ffn0(x)))
+    // FFN: x = x + ffn1(silu(ffn0(x))) -> IN-PLACE into x!
     run_conv_sync(pool, &psa.ffn0, x_slice, ffn_mid, None, h, w, true, sync, b4);
-    run_conv_sync(pool, &psa.ffn1, ffn_mid, pe_out, Some(x_slice), h, w, false, sync, b4);
-    x_slice.copy_from_slice(&pe_out[..c_len]);
+    sync();
+    kernel::direct_conv1x1_add_inplace_par(
+        pool, ffn_mid, psa.ffn1.w.as_slice(), psa.ffn1.b.as_slice(),
+        x_slice, psa.ffn1.ic_blks, psa.ffn1.oc_blks, n, false,
+    );
 }
 
 /// Full forward pass: input NCHW FP32 [3, 640, 640] -> ws.output [15, 8400] FP32.
@@ -705,19 +711,18 @@ fn forward_inner<S: Fn()>(
         run_conv_sync(pool, &w.l10_cv2, &ws.a[..len512], &mut ws.l10, None, 20, 20, true, sync, b4);
     }
 
-    // [11] Upsample 2x (512 x 20x20 -> 512 x 40x40) + [12] Concat(up, L6[256 x 40x40]) = 768 x 40x40
+    // [11+12+13] TRIPLE-FUSED Upsample 2x(L10) + Concat(up, L6[256]) + C3k2.cv1 (768 -> 256, 40x40)
     {
         let hw = 40 * 40;
-        let len512 = 32 * hw * 16;
         let len256 = 16 * hw * 16;
-        let len768 = 48 * hw * 16;
-        upsample_2x_nchw16c(&ws.l10, &mut ws.a[..len512], 32, 20, 20);
-        ws.a[len512..len768].copy_from_slice(&ws.l6[..len256]);
-
-        // [13] C3k2 (768 -> 256, 40x40) -> saved ws.l13 (ZERO copy!)
         let len128 = 8 * hw * 16;
         let len384 = 24 * hw * 16;
-        run_conv_sync(pool, &w.l13_cv1, &ws.a[..len768], &mut ws.c[..len256], None, 40, 40, true, sync, b4);
+        sync();
+        kernel::direct_conv1x1_up2_concat_par(
+            pool, &ws.l10, 32, 20, 20, &ws.l6[..len256], 16,
+            w.l13_cv1.w.as_slice(), w.l13_cv1.b.as_slice(),
+            &mut ws.c[..len256], w.l13_cv1.oc_blks,
+        );
         {
             let (c_head, c_tail) = ws.c.split_at_mut(len256);
             run_c3k_s(pool, &w.l13_m0, &c_head[len128..len256], &mut ws.d, &mut ws.e, &mut ws.f, &mut c_tail[..len128], 40, 40, sync, b4);
@@ -725,19 +730,20 @@ fn forward_inner<S: Fn()>(
         run_conv_sync(pool, &w.l13_cv2, &ws.c[..len384], &mut ws.l13, None, 40, 40, true, sync, b4);
     }
 
-    // [14] Upsample 2x (256 x 40x40 -> 256 x 80x80) + [15] Concat(up, L4[256 x 80x80]) = 512 x 80x80
+    // [14+15+16] TRIPLE-FUSED Upsample 2x(L13) + Concat(up, L4[256]) + C3k2.cv1 (512 -> 128, 80x80)
+    // Eliminates BOTH the 6.55 MB upsample AND 6.55 MB concat copy (52.4 MB across 4 streams!)
     {
         let hw = 80 * 80;
         let len256 = 16 * hw * 16;
-        let len512 = 32 * hw * 16;
-        upsample_2x_nchw16c(&ws.l13, &mut ws.a[..len256], 16, 40, 40);
-        ws.a[len256..len512].copy_from_slice(&ws.l4[..len256]);
-
-        // [16] C3k2 (512 -> 128, 80x80) -> saved ws.p3 (ZERO copy!)
         let len128 = 8 * hw * 16;
         let len64 = 4 * hw * 16;
         let len192 = 12 * hw * 16;
-        run_conv_sync(pool, &w.l16_cv1, &ws.a[..len512], &mut ws.c[..len128], None, 80, 80, true, sync, b4);
+        sync();
+        kernel::direct_conv1x1_up2_concat_par(
+            pool, &ws.l13, 16, 40, 40, &ws.l4[..len256], 16,
+            w.l16_cv1.w.as_slice(), w.l16_cv1.b.as_slice(),
+            &mut ws.c[..len128], w.l16_cv1.oc_blks,
+        );
         {
             let (c_head, c_tail) = ws.c.split_at_mut(len128);
             run_c3k_s(pool, &w.l16_m0, &c_head[len64..len128], &mut ws.d, &mut ws.e, &mut ws.f, &mut c_tail[..len64], 80, 80, sync, b4);
@@ -745,17 +751,20 @@ fn forward_inner<S: Fn()>(
         run_conv_sync(pool, &w.l16_cv2, &ws.c[..len192], &mut ws.p3, None, 80, 80, true, sync, b4);
     }
 
-    // [17] Conv 128 -> 128, 80 -> 40, k=3 s=2 + [18] Concat(L17, L13[256]) = 384 x 40x40
+    // [17] Conv 128 -> 128, 80 -> 40, k=3 s=2 + [18+19] ZERO-COPY Concat(L17, L13[256]) + C3k2 (384 -> 256)
     {
         let hw = 40 * 40;
         let len128 = 8 * hw * 16;
         let len256 = 16 * hw * 16;
         let len384 = 24 * hw * 16;
         run_conv_sync(pool, &w.l17, &ws.p3, &mut ws.a[..len128], None, 80, 80, true, sync, b4);
-        ws.a[len128..len384].copy_from_slice(&ws.l13[..len256]);
 
-        // [19] C3k2 (384 -> 256, 40x40) -> saved ws.p4 (ZERO copy!)
-        run_conv_sync(pool, &w.l19_cv1, &ws.a[..len384], &mut ws.c[..len256], None, 40, 40, true, sync, b4);
+        sync();
+        kernel::direct_conv1x1_concat_par(
+            pool, &ws.a[..len128], 8, &ws.l13[..len256], 16,
+            w.l19_cv1.w.as_slice(), w.l19_cv1.b.as_slice(),
+            &mut ws.c[..len256], w.l19_cv1.oc_blks, hw,
+        );
         {
             let (c_head, c_tail) = ws.c.split_at_mut(len256);
             run_c3k_s(pool, &w.l19_m0, &c_head[len128..len256], &mut ws.d, &mut ws.e, &mut ws.f, &mut c_tail[..len128], 40, 40, sync, b4);
@@ -763,17 +772,29 @@ fn forward_inner<S: Fn()>(
         run_conv_sync(pool, &w.l19_cv2, &ws.c[..len384], &mut ws.p4, None, 40, 40, true, sync, b4);
     }
 
-    // [20] Conv 256 -> 256, 40 -> 20, k=3 s=2 + [21] Concat(L20, L10[512]) = 768 x 20x20
+    // [20] Conv 256 -> 256, 40 -> 20, k=3 s=2 + [21+22] ZERO-COPY Concat(L20, L10[512]) + C3k2.cv1 (768 -> 512)
+    // **ZERO `copy_from_slice` remaining anywhere in the entire 129-layer forward pass!**
     {
         let hw = 20 * 20;
         let len256 = 16 * hw * 16;
         let len512 = 32 * hw * 16;
         let len768 = 48 * hw * 16;
         run_conv_sync(pool, &w.l20, &ws.p4, &mut ws.a[..len256], None, 40, 40, true, sync, b4);
-        ws.a[len256..len768].copy_from_slice(&ws.l10[..len512]);
 
-        // [22] C3k2 (768 -> 512, 20x20) -> saved ws.p5 (ZERO copy!)
-        run_conv_sync(pool, &w.l22_cv1, &ws.a[..len768], &mut ws.c[..len512], None, 20, 20, true, sync, b4);
+        if let Some((ctx, tid)) = b4 {
+            kernel::direct_conv1x1_concat_b4(
+                ctx, tid, &ws.a[..len256], 16, &ws.l10[..len512], 32,
+                w.l22_cv1.w.as_slice(), w.l22_cv1.b.as_slice(),
+                &mut ws.c[..len512], w.l22_cv1.oc_blks, hw,
+            );
+        } else {
+            sync();
+            kernel::direct_conv1x1_concat_par(
+                pool, &ws.a[..len256], 16, &ws.l10[..len512], 32,
+                w.l22_cv1.w.as_slice(), w.l22_cv1.b.as_slice(),
+                &mut ws.c[..len512], w.l22_cv1.oc_blks, hw,
+            );
+        }
         {
             let (c_head, c_tail) = ws.c.split_at_mut(len512);
             run_bottleneck_s(pool, &w.l22_b0, &c_head[len256..len512], &mut ws.d, &mut c_tail[..len256], 20, 20, sync, b4);
