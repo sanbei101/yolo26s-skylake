@@ -20,10 +20,8 @@ const REAL_GF_PER_FRAME: f64 = 16.57;
 
 fn read_f32_bin(path: &Path) -> AlignedF32 {
     let bytes = fs::read(path).expect("failed to read binary tensor");
-    let mut vals = Vec::with_capacity(bytes.len() / 4);
-    for chunk in bytes.chunks_exact(4) {
-        vals.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
-    }
+    let (chunks, _) = bytes.as_chunks::<4>();
+    let vals: Vec<f32> = chunks.iter().copied().map(f32::from_le_bytes).collect();
     AlignedF32::from_vec(&vals)
 }
 

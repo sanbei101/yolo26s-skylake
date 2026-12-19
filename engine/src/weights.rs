@@ -33,10 +33,8 @@ impl RawWeights {
         let start = meta.offset;
         let end = start + meta.numel * 4;
         let slice = &self.bytes[start..end];
-        let mut out = Vec::with_capacity(meta.numel);
-        for chunk in slice.chunks_exact(4) {
-            out.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
-        }
+        let (chunks, _) = slice.as_chunks::<4>();
+        let out: Vec<f32> = chunks.iter().copied().map(f32::from_le_bytes).collect();
         (&meta.shape, out)
     }
 

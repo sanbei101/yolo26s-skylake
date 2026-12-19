@@ -43,6 +43,7 @@ pub unsafe fn exp2_ps_512(t: __m512) -> __m512 {
     let emm0 = _mm512_cvtps_epi32(n);
     let pow2n = _mm512_castsi512_ps(_mm512_slli_epi32(_mm512_add_epi32(emm0, _mm512_set1_epi32(EXP2_BIAS)), 23));
     _mm512_mul_ps(y, pow2n)
+    
 }
 
 /// 4-way interleaved `2^t` for hiding Skylake-SP 4-cycle FMA latency in Softmax.
@@ -100,6 +101,7 @@ pub unsafe fn exp2_4x_512(t0: __m512, t1: __m512, t2: __m512, t3: __m512) -> [__
         _mm512_mul_ps(y2, p2),
         _mm512_mul_ps(y3, p3),
     ]
+    
 }
 
 /// Fast AVX-512F SiLU(x) = x / (1 + 2^(-x * log2e)) using rcp14 + 1 Newton-Raphson step.
@@ -108,6 +110,7 @@ pub unsafe fn exp2_4x_512(t0: __m512, t1: __m512, t2: __m512, t3: __m512) -> [__
 #[target_feature(enable = "avx512f", enable = "fma")]
 #[inline]
 pub unsafe fn silu_ps_512(x: __m512) -> __m512 {
+    unsafe {
     let one = _mm512_set1_ps(1.0_f32);
     let two = _mm512_set1_ps(2.0_f32);
     let neg_log2e = _mm512_set1_ps(NEG_LOG2E);
@@ -115,6 +118,7 @@ pub unsafe fn silu_ps_512(x: __m512) -> __m512 {
     let r = _mm512_rcp14_ps(denom);
     let r = _mm512_mul_ps(r, _mm512_fnmadd_ps(denom, r, two));
     _mm512_mul_ps(x, r)
+    }
 }
 
 /// 4-way interleaved SiLU for hiding Skylake-SP 4-cycle FMA/RCP latency (4x throughput!).
@@ -183,6 +187,7 @@ pub unsafe fn silu_4x_512(x0: __m512, x1: __m512, x2: __m512, x3: __m512) -> [__
     let r3 = _mm512_mul_ps(r3, _mm512_fnmadd_ps(d3, r3, two));
 
     [_mm512_mul_ps(x0, r0), _mm512_mul_ps(x1, r1), _mm512_mul_ps(x2, r2), _mm512_mul_ps(x3, r3)]
+    
 }
 
 /// 64B-aligned constant table for inline ASM fused SiLU `{1to16}` broadcasts (zero register pressure!).
@@ -217,15 +222,33 @@ pub static SILU_CONSTS: SiluConsts = SiluConsts {
     _pad: [0; 5],
 };
 
+// Compile-time layout assertions guarding inline ASM `{1to16}` constant offsets.
+const _: () = {
+    use core::mem::offset_of;
+    assert!(offset_of!(SiluConsts, neg_log2e) == 0);
+    assert!(offset_of!(SiluConsts, min_t) == 4);
+    assert!(offset_of!(SiluConsts, max_t) == 8);
+    assert!(offset_of!(SiluConsts, c5) == 12);
+    assert!(offset_of!(SiluConsts, c4) == 16);
+    assert!(offset_of!(SiluConsts, c3) == 20);
+    assert!(offset_of!(SiluConsts, c2) == 24);
+    assert!(offset_of!(SiluConsts, c1) == 28);
+    assert!(offset_of!(SiluConsts, one) == 32);
+    assert!(offset_of!(SiluConsts, two) == 36);
+    assert!(offset_of!(SiluConsts, bias) == 40);
+};
+
 /// Fast AVX-512F Sigmoid(x) = 1 / (1 + exp(-x))
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512f", enable = "fma")]
 #[inline]
 pub unsafe fn sigmoid_ps_512(x: __m512) -> __m512 {
+    unsafe {
     let one = _mm512_set1_ps(1.0_f32);
     let two = _mm512_set1_ps(2.0_f32);
     let neg_log2e = _mm512_set1_ps(NEG_LOG2E);
     let denom = _mm512_add_ps(one, exp2_ps_512(_mm512_mul_ps(x, neg_log2e)));
     let r = _mm512_rcp14_ps(denom);
     _mm512_mul_ps(r, _mm512_fnmadd_ps(denom, r, two))
+    }
 }

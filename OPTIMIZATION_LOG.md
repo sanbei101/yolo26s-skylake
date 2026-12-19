@@ -59,17 +59,17 @@
 | Wave 3 基线 | 新竞价实例同型号重测 `820d61e`（本地 `rustc 1.100.1` 编译） | 53.08 / 51.10 ms | 57.16 / 56.12 ms | 22.55 FPS | 21.65 FPS | 21.93 FPS | 20.56 FPS | `2.537e-4` |
 | W7a | **`Up2(A @ W_a) + B @ W_b` 代数拆分**（`iy`-outer，净省 `629.1 MFLOPs/帧`） | 51.79 / 50.42 ms | **55.80 / 54.96 ms** | 22.53 FPS | 22.44 FPS | 22.45 FPS | 22.05 FPS | `3.052e-4` |
 | W7b | 同上改为全量 `g`-outer（`L13` 受益但 `L16` 的 `L4` 6.55 MiB 打爆 8x HT） | 50.83 / **50.22 ms** | 56.40 / 55.58 ms | 22.47 FPS | 22.64 FPS | 23.09 FPS | 19.86 FPS | `3.052e-4` |
-| **W7 最终版** | **自适应 `IY_BLK`（`L13` 全量 `g`-outer、`L16` `iy_step=4`）+ 全模块零开销重构** | **50.60 / 50.27 ms** | **55.74 / 55.19 ms** | **23.13 FPS** | **22.72 FPS** | **23.13 FPS** | **22.11 FPS** | **`3.052e-4`** |
+| W7 | 自适应 `IY_BLK`（`L13` 全量 `g`-outer、`L16` `iy_step=4`）+ 全模块零开销重构 | 50.60 / 50.27 ms | 55.74 / 55.19 ms | 23.13 FPS | 22.72 FPS | 23.13 FPS | 22.11 FPS | `3.052e-4` |
+| W8a *(已回退)* | Head `cv3 (DW+PW)` `STRIP_ROWS=3` 行带融合（双路径：`1t` 融合 / `nt>1` 分离） | 45.71 / 45.42 ms | 49.56 / 48.94 ms | 23.04 / 22.39 FPS | 22.64 / 22.70 FPS | 23.18 / 23.18 FPS | 21.84 / 21.81 FPS | `3.052e-4` |
+| **W8 最终版** | **`edition = "2024"` 全量现代范式 + `20×20` Winograd `icb/p/ocb`-split（回退 `cv3` 融合保最简洁）** | **46.11 / 45.80 ms** | **49.66 / 49.05 ms** | **22.93 FPS** | **22.59 FPS** | **23.08 FPS** | **22.17 FPS** | **`3.052e-4`** |
 
-*(注：W7 最终版两轮实测：`BATCH4-L2` 分别为 `23.13 / 23.05 FPS`，`LAT 4t` 分别为 `50.90 / 50.60 ms`，`LAT 8t` 分别为 `56.08 / 55.74 ms`，`STREAM 4x` 分别为 `23.13 / 22.66 FPS`，`STREAM 8x HT` 分别为 `22.11 / 21.99 FPS`。)*
-
-**最终算力利用率（以 `BATCH4-L2 = 23.13 FPS`、真实硅片峰值 `582.9 GFLOP/s` 计）**：
-- **真实有效算力**（Winograd + 代数拆分 `Up2` 后 `16.57 GF/帧`）：**`383.3 GFLOP/s`（`65.8%`）**
-- **等价直卷算力**（名义 `21.7 GF/帧`）：**`502.0 GFLOP/s`（`86.1%`）**
-- 相对 OpenVINO `THROUGHPUT (15.66 FPS)`：**`+47.7%`**
-- 相对 OpenVINO `LATENCY 8t (61.09 ms)`：**快 `5.35 ms`（`55.74 ms`）**，`LATENCY 4t phys` 快 **`11.94 ms`（`50.60 ms`）**
+**最终算力利用率（以 `BATCH4-L2 = 23.08 FPS`、真实硅片峰值 `582.9 GFLOP/s` 计）**：
+- **真实有效算力**（Winograd + 代数拆分 `Up2` 后 `16.57 GF/帧`）：**`382.4 GFLOP/s`（`65.6%`）**
+- **等价直卷算力**（名义 `21.7 GF/帧`）：**`500.8 GFLOP/s`（`85.9%`）**
+- 相对 OpenVINO `THROUGHPUT (15.66 FPS)`：**`+47.4%`**
+- 相对 OpenVINO `LATENCY 8t (61.09 ms)`：**快 `11.43 ms`（`49.66 ms`）**，`LATENCY 4t phys` 快 **`16.43 ms`（`46.11 ms`）**
 - 精度：`max_abs = 3.052e-4`、`mean_abs = 8.478e-6 ~ 8.526e-6`、`cls_max_abs = 2.161e-7 ~ 2.608e-7`
-- 代码规模与体积：全库 **`7,109` 行**（`direct_asm.rs` 拆分为 `kernel/direct/` 4 模块；`strip` 后 **`643 KiB` / `658,264 bytes`**）
+- 代码规模与体积：全库 **`7,299` 行**（`edition = "2024"` 零警告，`strip` 后 **`649 KiB` / `664,800 bytes`**）
 
 ---
 
@@ -109,6 +109,9 @@
     - `kernel/mod.rs` 抽泛型调度 `par_groups_or_spatial` / `b4_groups`（`895 → 636` 行）；
     - `ops.rs` 抽 `softmax_row_512`（消除 3 份重复 Softmax）；`math.rs` 统一 `exp2` 多项式 `const`；
     - `yolo26s.rs` 命名常量 + 去冗余 `load_mode`；`main.rs` 支持 CLI `<export_dir>` 参数并双口径输出算力占比。
+15. **Rust Edition 2024 现代范式升级 + `20×20` Winograd `icb/p/ocb`-split**（`Cargo.toml`, `pool.rs`, `winograd4x4.rs`, `mod.rs`）
+    - 全库启用 `edition = "2024"` + `.div_ceil()` / `.is_multiple_of()` / `as_chunks::<4>()` / `let` chains / `core::array::from_fn` / `offset_of!` 编译期断言 / Strict Provenance `SyncPtr`、`SyncConstPtr` / `unsafe extern "C"` / 显式 `unsafe {}` 块，**0 error / 0 warning**。
+    - 修复 `20×20`（`n_tiles=25, chunks=1`）在 `4t/8t` 下 3/4 核空转 Bug：`LAT 4t` **`50.60 → 46.11 ms` (`-8.9%`)**，`LAT 8t` **`55.74 → 49.66 ms` (`-10.9%`)**，`STREAM 8x HT` 创 **`22.17 FPS`** 新高。
 
 ---
 
@@ -137,6 +140,7 @@
 | **`direct_conv1x1_concat_par` 只按 `oc_grp` 切分** | `L16.cv1` 仅 `n_groups=2` 导致 `4t/8t` 核大量空转（`LAT 8t` 崩至 `67.91 ms`）；增加 `n_groups < nt` 空间切分后立刻压到 **`57.84 ms`** |
 | **对 `L16.cv1` `Up2-split` 强行全量 `g`-outer** | `L4` (`6.55 MiB`) 重读 2 遍 + `tmp_g` (`400 KB`) × 8 线程打爆 L3，`STREAM 8x HT` 从 `22.05` 暴跌至 `19.86 FPS`；改为自适应 `iy_step=4` 后立刻回到 **`22.11 FPS`** 且 `STREAM 4x`/`BATCH4-L2` 同创 **`23.13 FPS`** |
 | **对 `L13.cv1`/`L16.cv1` `Up2-split` 用纯 `iy`-outer** | 每行重扫完整 `W_a+W_b`，`LAT 4t` 只到 `51.79 ms`；`L13` 改 `g`-outer 后压至 **`50.60 ms`**（min `50.22 ms`），`BATCH4-L2` 涨 **`+0.68 FPS`** |
+| **Head `cv3 (DW+PW)` `STRIP_ROWS=3` 行带融合** *(已回退)* | `1t` 微基准虽省 `0.395 ms/帧`（`s0: 5.218→4.884`、`s1: 1.864→1.815`、`s2: 0.792→0.780`），但端到端吞吐仅 `BATCH4-L2 +0.05~0.10 FPS`、`STREAM 4x` 持平、且 `STREAM 8x HT` 跌 `-0.33 FPS`（`22.17→21.84`），同时增加 ~250 行代码；**以代码最简洁为先已回退** |
 
 ---
 
@@ -156,6 +160,10 @@
    - 症状：若先 `alloc_zeroed` 再 `madvise`，首次缺页仍走 4 KiB 页，只能等内核 `khugepaged` 后台合并。
    - 修复：改为 **`alloc` → `madvise(MADV_HUGEPAGE)` → `write_bytes(0)`**，首次缺页直接拿到 2 MiB 大页。
 5. **二进制名混淆**：实际 Cargo target 名为 `yolo26s-skylake`（非 `yolo26s_engine`）。
+6. **Winograd 共享 `ZERO_BIAS` 误缩为 `64 f32`（W8）**
+   - 症状：输出 `max_abs = 7.241e35`（`anc=8062` 越界读 `.rodata`）。
+   - 根因：`direct_conv1x1_tile` 会按 `g * 64` 读取最多 `oc_blks = 32` 对应的 `512` 个零。
+   - 修复：恢复 `ZeroBias([f32; 512])`（`2 KiB` `.rodata`），精度立刻完全回归 `3.052e-4`。
 
 ---
 

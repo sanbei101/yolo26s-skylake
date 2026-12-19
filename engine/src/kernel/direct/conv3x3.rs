@@ -25,7 +25,7 @@ macro_rules! define_direct_3x3_6x4 {
             row_bytes: usize,
         ) {
             let args = Direct3x3Args { bias, out0, out_plane_bytes, in_plane_bytes, row_bytes };
-            core::arch::asm!(
+            unsafe { core::arch::asm!(
                 "mov {rp}, [{args} + 0]",
                 bias_init_6x4!("{rp}"),
 
@@ -112,7 +112,7 @@ macro_rules! define_direct_3x3_6x4 {
                 out("zmm24") _, out("zmm25") _, out("zmm26") _, out("zmm27") _,
                 out("zmm28") _, out("zmm29") _, out("zmm30") _, out("zmm31") _,
                 options(nostack),
-            );
+            ); }
         }
     };
 }
@@ -138,7 +138,7 @@ macro_rules! define_direct_3x3_6x4_silu {
         ) {
             let args = Direct3x3Args { bias, out0, out_plane_bytes, in_plane_bytes, row_bytes };
             let sc = &SILU_CONSTS as *const _ as *const f32;
-            core::arch::asm!(
+            unsafe { core::arch::asm!(
                 "mov {rp}, [{args} + 0]",
                 bias_init_6x4!("{rp}"),
 
@@ -211,7 +211,7 @@ macro_rules! define_direct_3x3_6x4_silu {
                 out("zmm24") _, out("zmm25") _, out("zmm26") _, out("zmm27") _,
                 out("zmm28") _, out("zmm29") _, out("zmm30") _, out("zmm31") _,
                 options(nostack),
-            );
+            ); }
         }
     };
 }
@@ -237,7 +237,7 @@ macro_rules! define_direct_3x3_6x4_kh2_silu {
         ) {
             let args = Direct3x3Args { bias, out0, out_plane_bytes, in_plane_bytes, row_bytes };
             let sc = &SILU_CONSTS as *const _ as *const f32;
-            core::arch::asm!(
+            unsafe { core::arch::asm!(
                 "mov {rp}, [{args} + 0]",
                 bias_init_6x4!("{rp}"),
 
@@ -293,7 +293,7 @@ macro_rules! define_direct_3x3_6x4_kh2_silu {
                 out("zmm24") _, out("zmm25") _, out("zmm26") _, out("zmm27") _,
                 out("zmm28") _, out("zmm29") _, out("zmm30") _, out("zmm31") _,
                 options(nostack),
-            );
+            ); }
         }
     };
 }
@@ -319,7 +319,7 @@ macro_rules! define_direct_3x3_6x4_kh2 {
             row_bytes: usize,
         ) {
             let args = Direct3x3Args { bias, out0, out_plane_bytes, in_plane_bytes, row_bytes };
-            core::arch::asm!(
+            unsafe { core::arch::asm!(
                 "mov {rp}, [{args} + 0]",
                 bias_init_6x4!("{rp}"),
 
@@ -389,7 +389,7 @@ macro_rules! define_direct_3x3_6x4_kh2 {
                 out("zmm24") _, out("zmm25") _, out("zmm26") _, out("zmm27") _,
                 out("zmm28") _, out("zmm29") _, out("zmm30") _, out("zmm31") _,
                 options(nostack),
-            );
+            ); }
         }
     };
 }
@@ -417,7 +417,7 @@ macro_rules! define_direct_3x3_12x2 {
             row_bytes: usize,
         ) {
             let args = Direct3x3Args { bias, out0, out_plane_bytes, in_plane_bytes, row_bytes };
-            core::arch::asm!(
+            unsafe { core::arch::asm!(
                 "mov {rp}, [{args} + 0]",
                 "vmovaps zmm0, [{rp} + 0]",
                 "vmovaps zmm1, [{rp} + 64]",
@@ -495,7 +495,7 @@ macro_rules! define_direct_3x3_12x2 {
                 out("zmm24") _, out("zmm25") _, out("zmm26") _, out("zmm27") _,
                 out("zmm28") _, out("zmm29") _,
                 options(nostack),
-            );
+            ); }
         }
     };
 }
@@ -517,6 +517,7 @@ unsafe fn direct_3x3_s1_8x1(
     row_f32: usize,
     apply_silu: bool,
 ) {
+    unsafe {
     let mut a0 = b0; let mut a1 = b0; let mut a2 = b0; let mut a3 = b0;
     let mut a4 = b0; let mut a5 = b0; let mut a6 = b0; let mut a7 = b0;
     for icb in 0..ic_blks {
@@ -548,6 +549,7 @@ unsafe fn direct_3x3_s1_8x1(
     };
     st(a0, 0); st(a1, 1); st(a2, 2); st(a3, 3);
     st(a4, 4); st(a5, 5); st(a6, 6); st(a7, 7);
+    }
 }
 
 /// Fast 4-pixel x 4-OC16 interior/masked remainder kernel for 3x3 (16 independent ZMM accs, zero spills).
@@ -566,6 +568,7 @@ unsafe fn fast_3x3_4x4(
     kh_start: usize,
     kh_end: usize,
 ) {
+    unsafe {
     let mut a00 = _mm512_load_ps(bias);      let mut a01 = _mm512_load_ps(bias.add(16));
     let mut a02 = _mm512_load_ps(bias.add(32)); let mut a03 = _mm512_load_ps(bias.add(48));
     let mut a10 = a00; let mut a11 = a01; let mut a12 = a02; let mut a13 = a03;
@@ -609,6 +612,7 @@ unsafe fn fast_3x3_4x4(
     _mm512_store_ps(out.add(2 * out_plane + 2 * 16), a22); _mm512_store_ps(out.add(2 * out_plane + 3 * 16), a32);
     _mm512_store_ps(out.add(3 * out_plane + 0 * 16), a03); _mm512_store_ps(out.add(3 * out_plane + 1 * 16), a13);
     _mm512_store_ps(out.add(3 * out_plane + 2 * 16), a23); _mm512_store_ps(out.add(3 * out_plane + 3 * 16), a33);
+    }
 }
 
 /// Fast 3-pixel x 4-OC16 interior/masked remainder kernel for 3x3 (24 ZMM accs via 2x c-split! Crushes L5 ow=37..39!).
@@ -629,6 +633,7 @@ unsafe fn fast_3x3_3x4(
     kh_end: usize,
     apply_silu: bool,
 ) {
+    unsafe {
     let mut a00 = _mm512_load_ps(bias);      let mut a01 = _mm512_load_ps(bias.add(16));
     let mut a02 = _mm512_load_ps(bias.add(32)); let mut a03 = _mm512_load_ps(bias.add(48));
     let mut a10 = a00; let mut a11 = a01; let mut a12 = a02; let mut a13 = a03;
@@ -693,6 +698,7 @@ unsafe fn fast_3x3_3x4(
             _mm512_store_ps(out.add(r * out_plane + p * 16), v[r]);
         }
     }
+    }
 }
 
 /// Fast 2-pixel x 4-OC16 interior/masked remainder kernel for 3x3 (16 ZMM accs via 2x c-split!).
@@ -711,6 +717,7 @@ unsafe fn fast_3x3_2x4(
     kh_start: usize,
     kh_end: usize,
 ) {
+    unsafe {
     let mut a00 = _mm512_load_ps(bias);      let mut a01 = _mm512_load_ps(bias.add(16));
     let mut a02 = _mm512_load_ps(bias.add(32)); let mut a03 = _mm512_load_ps(bias.add(48));
     let mut a10 = a00; let mut a11 = a01; let mut a12 = a02; let mut a13 = a03;
@@ -762,6 +769,7 @@ unsafe fn fast_3x3_2x4(
     _mm512_store_ps(out.add(1 * out_plane + 16), _mm512_add_ps(a11, b11));
     _mm512_store_ps(out.add(2 * out_plane + 16), _mm512_add_ps(a12, b12));
     _mm512_store_ps(out.add(3 * out_plane + 16), _mm512_add_ps(a13, b13));
+    }
 }
 
 /// Fast 1-pixel x 4-OC16 border/remainder kernel (16 ZMM accs via 4x c-split to hide 4-cycle FMA latency!).
@@ -783,6 +791,7 @@ unsafe fn generic_3x3_px(
     nr: usize,
     apply_silu: bool,
 ) {
+    unsafe {
     if nr == 4 {
         let mut a0 = _mm512_load_ps(bias);      let mut a1 = _mm512_load_ps(bias.add(16));
         let mut a2 = _mm512_load_ps(bias.add(32)); let mut a3 = _mm512_load_ps(bias.add(48));
@@ -947,6 +956,7 @@ unsafe fn generic_3x3_px(
         if !res.is_null() { v = _mm512_add_ps(v, _mm512_load_ps(res.add(r * out_plane))); }
         _mm512_store_ps(out.add(r * out_plane), v);
     }
+    }
 }
 
 /// Dispatch one row of `nr=4` 3x3 conv using 95%-peak `6x4`/`6x4_kh2` + fast `4x4`/`3x4`/`2x4`/`1x4` tails!
@@ -977,6 +987,7 @@ pub unsafe fn run_3x3_row_q4_ext(
     ih_b: isize,
     apply_silu: bool,
 ) {
+    unsafe {
     let rp_at = |off: usize| if rp.is_null() { core::ptr::null() } else { rp.add(off) };
     let row_ok = ih_b >= 0 && ih_b + 2 < h as isize;
     let kh0 = if ih_b < 0 { (-ih_b) as usize } else { 0 };
@@ -1102,6 +1113,7 @@ pub unsafe fn run_3x3_row_q4_ext(
             generic_3x3_px(input, bg, bp, op.add(row_off + ow * 16), rp_at(row_off + ow * 16), out_plane, in_plane, ic_blks, h, w, ih_b, iw_b, 4, apply_silu);
         }
     }
+    }
 }
 
 #[inline]
@@ -1127,11 +1139,13 @@ unsafe fn run_3x3_row_q4(
     out_plane_bytes: usize,
     apply_silu: bool,
 ) {
+    unsafe {
     run_3x3_row_q4_ext(
         input, bg, bp, op, rp, ic_blks, h, w, stride, oh, ow_total, ow_int_start, ow_int_end,
         in_plane, in_plane_bytes, row_f32, row_bytes, out_plane, out_plane_bytes,
         (oh * stride) as isize - 1, apply_silu,
     );
+    }
 }
 
 /// Direct `nChw16c` **3x3** Conv tile driver (ZERO `pack_a`, ZERO `im2col`, ZERO `c_panel`!).
@@ -1154,6 +1168,7 @@ pub unsafe fn direct_conv3x3_tile(
     oh_end: usize,
     apply_silu: bool,
 ) {
+    unsafe {
     let oh_total = if stride == 1 { h } else { (h + 1) / 2 };
     let ow_total = if stride == 1 { w } else { (w + 1) / 2 };
     let in_plane = h * w * 16;
@@ -1296,5 +1311,6 @@ pub unsafe fn direct_conv3x3_tile(
                 }
             }
         }
+    }
     }
 }

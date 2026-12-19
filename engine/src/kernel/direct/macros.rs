@@ -262,10 +262,21 @@ pub(super) struct Direct3x3Args {
     pub row_bytes: usize,
 }
 
+// Compile-time layout assertions guarding inline ASM struct offsets.
+const _: () = {
+    use core::mem::offset_of;
+    assert!(offset_of!(Direct3x3Args, bias) == 0);
+    assert!(offset_of!(Direct3x3Args, out0) == 8);
+    assert!(offset_of!(Direct3x3Args, out_plane_bytes) == 16);
+    assert!(offset_of!(Direct3x3Args, in_plane_bytes) == 24);
+    assert!(offset_of!(Direct3x3Args, row_bytes) == 32);
+};
+
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512f", enable = "fma")]
 #[inline]
 pub(super) unsafe fn epilogue_span(dst: *mut f32, res: *const f32, n_pixels: usize, apply_silu: bool) {
+    unsafe {
     if !apply_silu && res.is_null() { return; }
     let len = n_pixels * 16;
     let mut i = 0;
@@ -297,6 +308,7 @@ pub(super) unsafe fn epilogue_span(dst: *mut f32, res: *const f32, n_pixels: usi
         if !res.is_null() { v = _mm512_add_ps(v, _mm512_load_ps(res.add(i))); }
         _mm512_store_ps(dst.add(i), v);
         i += 16;
+    }
     }
 }
 

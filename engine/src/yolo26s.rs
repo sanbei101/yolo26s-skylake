@@ -447,7 +447,7 @@ fn run_conv_sync<S: Fn()>(
         let oc_blks = conv.oc_blks;
         let ic_blks = conv.ic_blks;
         let n_groups = oc_blks / 4;
-        if oc_blks % 4 == 0 && n_groups >= 4 && n_groups % 4 == 0 {
+        if oc_blks.is_multiple_of(4) && n_groups >= 4 && n_groups.is_multiple_of(4) {
             match conv.kind {
                 ConvKind::C3x3(s) => {
                     let w_bytes = oc_blks * ic_blks * 9 * 256 * 4;

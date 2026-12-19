@@ -22,6 +22,7 @@ pub unsafe fn direct_1x1_6x4(
     ic_blks: usize,
     in_plane_bytes: usize,
 ) {
+    unsafe {
     core::arch::asm!(
         bias_init_6x4!("{bias}"),
 
@@ -88,6 +89,7 @@ pub unsafe fn direct_1x1_6x4(
         out("zmm28") _, out("zmm29") _, out("zmm30") _, out("zmm31") _,
         options(nostack),
     );
+    }
 }
 
 /// Direct `nChw16c` **1x1 6x4 + FUSED IN-REGISTER SiLU** microkernel!
@@ -104,6 +106,7 @@ pub unsafe fn direct_1x1_6x4_silu(
     ic_blks: usize,
     in_plane_bytes: usize,
 ) {
+    unsafe {
     let sc = &SILU_CONSTS as *const _ as *const f32;
     core::arch::asm!(
         bias_init_6x4!("{bias}"),
@@ -156,6 +159,7 @@ pub unsafe fn direct_1x1_6x4_silu(
         out("zmm28") _, out("zmm29") _, out("zmm30") _, out("zmm31") _,
         options(nostack),
     );
+    }
 }
 
 /// Direct `nChw16c` **1x1 12x2** microkernel (4x unrolled `c` loop, ZERO `pack_a`!).
@@ -171,6 +175,7 @@ pub unsafe fn direct_1x1_12x2(
     ic_blks: usize,
     in_plane_bytes: usize,
 ) {
+    unsafe {
     core::arch::asm!(
         "vmovaps zmm0, [{bias} + 0]",
         "vmovaps zmm1, [{bias} + 64]",
@@ -245,6 +250,7 @@ pub unsafe fn direct_1x1_12x2(
         out("zmm28") _, out("zmm29") _,
         options(nostack),
     );
+    }
 }
 
 pub unsafe fn direct_1x1_12x1(
@@ -255,6 +261,7 @@ pub unsafe fn direct_1x1_12x1(
     ic_blks: usize,
     in_plane_bytes: usize,
 ) {
+    unsafe {
     core::arch::asm!(
         "vmovaps zmm0, [{bias}]",
         "vmovaps zmm1, zmm0", "vmovaps zmm2, zmm0", "vmovaps zmm3, zmm0",
@@ -386,6 +393,7 @@ pub unsafe fn direct_1x1_12x1(
         out("zmm28") _,
         options(nostack),
     );
+    }
 }
 
 /// `1x1 6x4` Conv with epilogue **in-register `Up2(tmp)` residual add + fused `SiLU`**!
@@ -405,6 +413,7 @@ pub unsafe fn direct_1x1_6x4_up2_res_silu(
     ic_blks: usize,
     in_plane_bytes: usize,
 ) {
+    unsafe {
     let sc = &SILU_CONSTS as *const _ as *const f32;
     let args = Direct3x3Args {
         bias,
@@ -487,6 +496,7 @@ pub unsafe fn direct_1x1_6x4_up2_res_silu(
         out("zmm28") _, out("zmm29") _, out("zmm30") _, out("zmm31") _,
         options(nostack),
     );
+    }
 }
 
 std::thread_local! {
@@ -519,7 +529,8 @@ pub unsafe fn direct_conv1x1_up2_split_tile(
     iy_start: usize,
     iy_end: usize,
 ) {
-    debug_assert!(w_up % 2 == 0 && oc_blks % 4 == 0);
+    unsafe {
+    debug_assert!(w_up.is_multiple_of(2) && oc_blks.is_multiple_of(4));
     let total_iy = iy_end - iy_start;
     let skip_bytes = ic_b * h_up * 2 * w_up * 2 * 16 * 4;
     let iy_step = if skip_bytes > 2_000_000 { 4 } else { total_iy.min(20).max(1) };
@@ -667,6 +678,7 @@ pub unsafe fn direct_conv1x1_up2_split_tile(
             blk_s = blk_e;
         }
     });
+    }
 }
 
 /// Zero-copy `Concat(A, B) + 1x1 6x4 + FUSED SiLU` microkernel!
@@ -686,6 +698,7 @@ pub unsafe fn direct_1x1_6x4_concat_silu(
     out_plane_bytes: usize,
     in_plane_bytes: usize,
 ) {
+    unsafe {
     let sc = &SILU_CONSTS as *const _ as *const f32;
     core::arch::asm!(
         bias_init_6x4!("{bias}"),
@@ -768,6 +781,7 @@ pub unsafe fn direct_1x1_6x4_concat_silu(
         out("zmm28") _, out("zmm29") _, out("zmm30") _, out("zmm31") _,
         options(nostack),
     );
+    }
 }
 
 /// Zero-copy `Concat(A, B) + 1x1` Conv tile driver (SiLU fused, `oc_blks % 4 == 0`).
@@ -788,6 +802,7 @@ pub unsafe fn direct_conv1x1_concat_tile(
     sp_start: usize,
     sp_end: usize,
 ) {
+    unsafe {
     let ic_total = ic_a + ic_b;
     let k_total = ic_total * 16;
     let out_plane = hw * 16;
@@ -867,6 +882,7 @@ pub unsafe fn direct_conv1x1_concat_tile(
         }
         sp_blk = sp_blk_end;
     }
+    }
 }
 
 /// Direct `nChw16c` **1x1 6x4** microkernel with fused **in-register residual add** (+ optional `SiLU`).
@@ -885,6 +901,7 @@ pub unsafe fn direct_1x1_6x4_res(
     in_plane_bytes: usize,
     apply_silu: bool,
 ) {
+    unsafe {
     let sc = &SILU_CONSTS as *const _ as *const f32;
     let args = Direct3x3Args {
         bias,
@@ -1064,6 +1081,7 @@ pub unsafe fn direct_1x1_6x4_res(
             options(nostack),
         );
     }
+    }
 }
 
 /// Direct `nChw16c` **1x1** Conv tile driver (ZERO `pack_a`, ZERO `c_panel`!).
@@ -1084,6 +1102,7 @@ pub unsafe fn direct_conv1x1_tile(
     sp_end: usize,
     apply_silu: bool,
 ) {
+    unsafe {
     let k_total = ic_blks * 16;
     let out_plane = hw * 16;
     let in_plane_bytes = out_plane * 4;
@@ -1314,6 +1333,7 @@ pub unsafe fn direct_conv1x1_tile(
             }
             epilogue_span(op0.add(sp_start * 16), if rp0.is_null() { core::ptr::null() } else { rp0.add(sp_start * 16) }, sp_end - sp_start, apply_silu);
         }
+    }
     }
 }
 

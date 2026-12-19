@@ -23,6 +23,7 @@ unsafe fn stem_single_row(
     ow_int_end: usize,
     oh: usize,
 ) {
+    unsafe {
     let ih_base = (oh as isize) * 2 - 1;
     let row_ok = ih_base >= 0 && (ih_base + 2) < (h as isize);
 
@@ -141,6 +142,7 @@ unsafe fn stem_single_row(
             stem_border_px(input, wp0, wp1, b0, b1, out_row0.add(ow * 16), out_row1.add(ow * 16), h, w, hw, ih_base, (ow as isize) * 2 - 1);
         }
     }
+    }
 }
 
 /// Fused L0 Stem (3->32, 640->320, s2, SiLU) + L1 Conv (32->64, 320->160, s2, SiLU)!
@@ -161,6 +163,7 @@ pub unsafe fn fused_stem_l1_range(
     l1_oh_start: usize,
     l1_oh_end: usize,
 ) {
+    unsafe {
     let l0_h = (h + 1) / 2; // 320
     let l0_w = (w + 1) / 2; // 320
     let l1_oh = (l0_h + 1) / 2; // 160
@@ -233,6 +236,7 @@ pub unsafe fn fused_stem_l1_range(
         }
         oh_c += cnt;
     }
+    }
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -252,6 +256,7 @@ unsafe fn stem_border_px(
     ih_base: isize,
     iw_base: isize,
 ) {
+    unsafe {
     let mut acc0 = b0;
     let mut acc1 = b1;
     for ic in 0..3 {
@@ -274,4 +279,5 @@ unsafe fn stem_border_px(
     }
     _mm512_store_ps(dst0, silu_ps_512(acc0));
     _mm512_store_ps(dst1, silu_ps_512(acc1));
+    }
 }

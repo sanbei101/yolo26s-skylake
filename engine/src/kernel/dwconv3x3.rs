@@ -20,6 +20,7 @@ pub unsafe fn dwconv3x3_s1p1_nchw16c_range(
     cb_end: usize,
     apply_silu: bool,
 ) {
+    unsafe {
     let plane = h * w * 16;
 
     for cb in cb_start..cb_end {
@@ -171,5 +172,6 @@ pub unsafe fn dwconv3x3_s1p1_nchw16c_range(
                 }
             }
         }
+    }
     }
 }

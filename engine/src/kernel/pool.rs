@@ -1,8 +1,43 @@
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
+use std::cell::UnsafeCell;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
 use std::thread::{self, JoinHandle};
 
+use super::AlignedF32;
 use super::affinity::pin_current_thread;
+
+/// Provenance-preserving wrapper for sharing immutable raw pointers across `SpinPool` workers.
+#[derive(Clone, Copy)]
+pub struct SyncConstPtr<T>(pub *const T);
+unsafe impl<T> Send for SyncConstPtr<T> {}
+unsafe impl<T> Sync for SyncConstPtr<T> {}
+
+impl<T> SyncConstPtr<T> {
+    #[inline]
+    pub fn as_ptr(self) -> *const T {
+        self.0
+    }
+}
+
+/// Provenance-preserving wrapper for sharing disjoint mutable raw pointers across `SpinPool` workers.
+#[derive(Clone, Copy)]
+pub struct SyncPtr<T>(pub *mut T);
+unsafe impl<T> Send for SyncPtr<T> {}
+unsafe impl<T> Sync for SyncPtr<T> {}
+
+impl<T> SyncPtr<T> {
+    #[inline]
+    pub fn as_ptr(self) -> *mut T {
+        self.0
+    }
+}
+
+/// Shared scratch space for multi-threaded Winograd `p`-split on small spatial grids (e.g. `20x20`).
+pub struct SharedWinoVM {
+    pub v: UnsafeCell<AlignedF32>,
+    pub m: UnsafeCell<AlignedF32>,
+}
+unsafe impl Sync for SharedWinoVM {}
 
 struct Shared {
     n_threads: usize,
@@ -19,6 +54,8 @@ struct Shared {
 pub struct SpinPool {
     shared: Arc<Shared>,
     handles: Vec<JoinHandle<()>>,
+    /// Allocated only when `n_threads > 1` so `STREAM 4x/8x` pay zero memory overhead.
+    wino_vm: Option<SharedWinoVM>,
 }
 
 #[inline]
@@ -42,7 +79,7 @@ fn enable_ftz_daz() {
 pub struct SpinBarrier {
     n: usize,
     count: AtomicUsize,
-    gen: AtomicUsize,
+    generation: AtomicUsize,
 }
 
 impl SpinBarrier {
@@ -50,7 +87,7 @@ impl SpinBarrier {
         Self {
             n: n.max(1),
             count: AtomicUsize::new(0),
-            gen: AtomicUsize::new(0),
+            generation: AtomicUsize::new(0),
         }
     }
 
@@ -59,12 +96,12 @@ impl SpinBarrier {
         if self.n <= 1 {
             return;
         }
-        let my_gen = self.gen.load(Ordering::Acquire);
+        let my_gen = self.generation.load(Ordering::Acquire);
         if self.count.fetch_add(1, Ordering::AcqRel) + 1 == self.n {
             self.count.store(0, Ordering::Release);
-            self.gen.store(my_gen.wrapping_add(1), Ordering::Release);
+            self.generation.store(my_gen.wrapping_add(1), Ordering::Release);
         } else {
-            while self.gen.load(Ordering::Acquire) == my_gen {
+            while self.generation.load(Ordering::Acquire) == my_gen {
                 core::hint::spin_loop();
             }
         }
@@ -91,12 +128,11 @@ impl Batch4Ctx {
         Self {
             n: 4,
             bar: SpinBarrier::new(4),
-            slots: [
-                FrameMailboxSlot { inp: AtomicUsize::new(0), out: AtomicUsize::new(0), res: AtomicUsize::new(0) },
-                FrameMailboxSlot { inp: AtomicUsize::new(0), out: AtomicUsize::new(0), res: AtomicUsize::new(0) },
-                FrameMailboxSlot { inp: AtomicUsize::new(0), out: AtomicUsize::new(0), res: AtomicUsize::new(0) },
-                FrameMailboxSlot { inp: AtomicUsize::new(0), out: AtomicUsize::new(0), res: AtomicUsize::new(0) },
-            ],
+            slots: core::array::from_fn(|_| FrameMailboxSlot {
+                inp: AtomicUsize::new(0),
+                out: AtomicUsize::new(0),
+                res: AtomicUsize::new(0),
+            }),
         }
     }
 
@@ -116,15 +152,13 @@ impl Batch4Ctx {
         self.slots[tid].out.store(out, Ordering::Relaxed);
         self.slots[tid].res.store(res, Ordering::Relaxed);
         self.bar.wait();
-        let mut out_arr = [(0usize, 0usize, 0usize); 4];
-        for i in 0..4 {
-            out_arr[i] = (
+        core::array::from_fn(|i| {
+            (
                 self.slots[i].inp.load(Ordering::Relaxed),
                 self.slots[i].out.load(Ordering::Relaxed),
                 self.slots[i].res.load(Ordering::Relaxed),
-            );
-        }
-        out_arr
+            )
+        })
     }
 }
 
@@ -177,12 +211,23 @@ impl SpinPool {
             handles.push(h);
         }
 
-        Self { shared, handles }
+        // Max 20x20 Winograd F(4x4) grid: 36 matrices * 32 blks * 25 tiles * 16 f32 (1.84 MiB each)
+        let wino_vm = (n_threads > 1).then(|| SharedWinoVM {
+            v: UnsafeCell::new(AlignedF32::zeros(36 * 32 * 25 * 16)),
+            m: UnsafeCell::new(AlignedF32::zeros(36 * 32 * 25 * 16)),
+        });
+
+        Self { shared, handles, wino_vm }
     }
 
     #[inline]
     pub fn num_threads(&self) -> usize {
         self.shared.n_threads
+    }
+
+    #[inline]
+    pub fn shared_wino_vm(&self) -> Option<&SharedWinoVM> {
+        self.wino_vm.as_ref()
     }
 
     /// Execute `f(tid, n_threads)` concurrently across all threads, blocking until all finish.
@@ -200,7 +245,7 @@ impl SpinPool {
         }
 
         let fn_ptr = trampoline::<F> as *mut ();
-        let ctx_ptr = f as *const F as *mut ();
+        let ctx_ptr = (f as *const F).cast_mut().cast();
         self.shared.done.store(0, Ordering::Release);
         self.shared.job_fn.store(fn_ptr, Ordering::Release);
         self.shared.job_ctx.store(ctx_ptr, Ordering::Release);

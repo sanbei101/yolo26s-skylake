@@ -5,7 +5,7 @@ struct CpuSet {
 }
 
 #[cfg(target_os = "linux")]
-extern "C" {
+unsafe extern "C" {
     fn sched_setaffinity(pid: i32, cpusetsize: usize, mask: *const CpuSet) -> i32;
 }
 
@@ -19,7 +19,7 @@ pub fn pin_current_thread(cpu_id: usize) {
         let mut set = CpuSet { bits: [0u64; 16] };
         set.bits[cpu_id / 64] |= 1u64 << (cpu_id % 64);
         unsafe {
-            let _ = sched_setaffinity(0, std::mem::size_of::<CpuSet>(), &set);
+            let _ = sched_setaffinity(0, core::mem::size_of::<CpuSet>(), &set);
         }
     }
     #[cfg(not(target_os = "linux"))]

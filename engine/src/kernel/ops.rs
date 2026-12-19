@@ -56,6 +56,7 @@ unsafe fn transpose_16x16_f32(r: [__m512; 16]) -> [__m512; 16] {
         out[12 + c] = _mm512_shuffle_f32x4::<0xDD>(v1, v3);
     }
     out
+    
 }
 
 /// Vectorized in-place Softmax normalization of a single attention row `[0..n]` using
@@ -64,6 +65,7 @@ unsafe fn transpose_16x16_f32(r: [__m512; 16]) -> [__m512; 16] {
 #[target_feature(enable = "avx512f", enable = "fma")]
 #[inline]
 unsafe fn softmax_row_512(row: *mut f32, max_val: f32, n: usize, log2e: __m512) {
+    unsafe {
     let vmax_b = _mm512_set1_ps(max_val);
     let mut vsum = _mm512_setzero_ps();
     let mut j = 0;
@@ -105,18 +107,21 @@ unsafe fn softmax_row_512(row: *mut f32, max_val: f32, n: usize, log2e: __m512) 
         *row.add(j) *= inv_sum;
         j += 1;
     }
+    }
 }
 
 /// Elementwise residual add: dst[i] += src[i] (len must be multiple of 16, 64B aligned).
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512f")]
 pub unsafe fn add_inplace_512(dst: *mut f32, src: *const f32, len: usize) {
+    unsafe {
     let mut i = 0;
     while i + 16 <= len {
         let a = _mm512_load_ps(dst.add(i));
         let b = _mm512_load_ps(src.add(i));
         _mm512_store_ps(dst.add(i), _mm512_add_ps(a, b));
         i += 16;
+    }
     }
 }
 
@@ -133,6 +138,7 @@ pub unsafe fn maxpool5x5_s1p2_nchw16c(
     h: usize,
     w: usize,
 ) {
+    unsafe {
     let plane = h * w * 16;
     let neg_inf = _mm512_set1_ps(f32::NEG_INFINITY);
 
@@ -170,6 +176,7 @@ pub unsafe fn maxpool5x5_s1p2_nchw16c(
             }
         }
     }
+    }
 }
 
 /// Multi-head Self-Attention core (single head `h`) for parallel execution across 4 physical cores!
@@ -189,6 +196,7 @@ pub unsafe fn attention_single_head_nchw16c(
     n: usize,
     scale: f32,
 ) {
+    unsafe {
     let qkv_stride = 2 * key_dim + head_dim; // 128 per head
     let base_ch = h * qkv_stride;
 
@@ -492,6 +500,7 @@ pub unsafe fn attention_single_head_nchw16c(
         _mm512_store_ps(out_nchw16c.add((base_ocb + 3) * n * 16 + i * 16), o3);
         i += 1;
     }
+    }
 }
 
 /// Parallel-capable 1x1 Conv from nChw16c input directly to NCHW output for small head tails (oc = 1, 4, 10).
@@ -510,6 +519,7 @@ pub unsafe fn conv1x1_nchw16c_to_nchw_range(
     sp_end: usize,
     apply_sigmoid: bool,
 ) {
+    unsafe {
     let in_plane = hw * 16;
     if oc == 1 {
         let b = *bias;
@@ -559,6 +569,7 @@ pub unsafe fn conv1x1_nchw16c_to_nchw_range(
             }
             *output.add(o * hw + sp) = val;
         }
+    }
     }
 }
 
