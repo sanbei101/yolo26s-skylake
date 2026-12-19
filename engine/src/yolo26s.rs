@@ -336,7 +336,7 @@ pub struct Workspace {
 
 impl Workspace {
     pub fn new() -> Self {
-        let max_buf = 512 * 80 * 80; // 3.27M floats (13 MB) — covers largest tensor (l2 cv2 out: 128x160x160)
+        let max_buf = 512 * 80 * 80; // 3.27M floats (13 MB) -- covers largest tensor (l2 cv2 out: 128x160x160)
         Self {
             l1: AlignedF32::zeros(64 * 160 * 160),
             l4: AlignedF32::zeros(256 * 80 * 80),
