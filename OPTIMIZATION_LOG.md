@@ -1,0 +1,146 @@
+# YOLO26s-face 纯 FP32 Rust 推理引擎优化记录与避坑指南
+
+> 本文件完整记录在阿里云 `ecs.u1-c1m1.2xlarge`（Skylake-SP AVX-512F）上，从零构建零依赖纯 FP32 Rust 推理引擎时**已经尝试过的所有路线、实测数据、踩坑根因、失败/放弃路线（防止重复尝试）以及尚存的硬骨头路线**。
+
+---
+
+## 1. 硬件、模型与评测口径
+
+- **云主机规格**：阿里云北京 `cn-beijing-e`，`ecs.u1-c1m1.2xlarge`
+- **CPU 微架构**：Intel Xeon Platinum (Skylake-SP, `family 6, model 85, stepping 4`)
+  - **4 物理核 / 8 HT 逻辑线程**（物理核配对：`0-1, 2-3, 4-5, 6-7`）
+  - 缓存层级：L1d `32 KiB`/核，L2 **`1 MiB`/核**，L3 **`33 MiB` 共享**
+  - AVX-512F 持续睿频：**`2.27 GHz`**（TSC `2.50 GHz`）
+  - Linux THP 状态：`always [madvise] never`
+- **真实持续硅片算力（`true_peak.c`）**：
+  - 单核：`145.3 GFLOP/s`
+  - 4 物理核：`580.0 GFLOP/s`
+  - 8 HT 线程：**`582.9 GFLOP/s`**
+  - > **避坑提醒**：早期 `peak2.c` 测出的 `1,361.8 GFLOP/s` 是 `gcc -O3` 对常量循环优化后的假数字，**绝不能用作算力分母**。
+- **目标模型**：`yolo26s-face.pt`（fused `YOLO26s-pose`，129 层，9,752,445 参数，39.01 MB raw FP32，输入 `640×640`，输出 `[1, 15, 8400]`）
+  - 名义直卷计算量：**`21.7 GFLOPs/帧`**
+  - Winograd `F(4×4, 3×3)` 后真实乘加计算量：**`~17.2 GFLOPs/帧`**
+- **评测口径（重要）**：
+  - **非真实视频解码**：基准测试循环喂入固定 `seed=42` 的 PyTorch 导出张量 `export/test_input.bin`（`[1, 3, 640, 640]` 纯 FP32），仅测**纯推理吞吐与延迟**，不包含视频解码、YUV→RGB、resize/letterbox 与 NMS。
+  - **硬约束**：严格纯 FP32（禁量化/BF16/FP16）、零外部 Rust 依赖、所有 `unsafe` 严格隔离在 `engine/src/kernel/`、`cargo build --release` 零警告。
+- **OpenVINO 2026.5.1 FP32 基线**（`INFERENCE_PRECISION_HINT=f32`）：
+  - `LATENCY (auto)`: `62.19 ms` (`16.08 FPS`), `max_err = 2.14e-4`
+  - `LATENCY (4t no-HT)`: `62.54 ms` (`15.99 FPS`)
+  - `LATENCY (8t HT)`: **`61.09 ms` (`16.37 FPS`)**，等价直卷 `355.2 GFLOP/s` (`60.9%`)
+  - `THROUGHPUT (nreq=4)`: **`15.66 FPS`**（`63.85 ms/帧`），等价直卷 `340.0 GFLOP/s` (`58.3%`)
+
+---
+
+## 2. 版本演进总表
+
+| 版本 | 核心改动 | `LAT 4t` (med / min) | `LAT 8t` (med) | `STREAM 4x` | `LOCKSTEP 4x` | `BATCH4-L2` | `STREAM 8x HT` | `max_abs` |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| OpenVINO | `2026.5.1` FP32 官方基线 | 62.54 ms | 61.09 ms | 15.66 FPS | — | — | — | `2.14e-4` |
+| v19 | `FTZ+DAZ`、`kh2` | 65.91 ms | — | 18.79 FPS | — | — | 18.13 FPS | `3.052e-4` |
+| v20 | `SpinBarrier` + 单块 `asm!` MXCSR | 64.54 ms | — | 18.54 FPS | 18.63 FPS | — | 18.35 FPS | `3.052e-4` |
+| v21 | 融合寄存器内 `SiLU` + `exp2` + `Kᵀ 4×16` + `sp`外层 Head + 4-wide `dwconv`/`stem` | 60.46 ms | — | 20.52 FPS | 20.25 FPS | — | 19.02 FPS | `8.068e-4` |
+| v22 | 精确 `deg=5` `exp2` 系数 + `Wino4×4` `silu_4x_512` + `1×1` 4路尾块 + `3×3 3×4` + Attn `8×16` | 60.19 ms | — | 20.77 FPS | 20.43 FPS | — | 19.27 FPS | `2.899e-4` |
+| v23 | `L0+L1` L2 strip 融合 + `generic_3x3_px` `in_plane` 修复 | 59.88 ms | — | 20.49 FPS | 20.40 FPS | — | 18.97 FPS | `2.899e-4` |
+| v24 | `direct_1x1_6x4(_silu)` 增加 `next ic_blk` `prefetcht0` | 58.53 ms | — | 21.23 FPS | 20.94 FPS | — | 20.26 FPS | `2.899e-4` |
+| v25 + 清理 | `3×3 6×4(_silu)` / `1×1 12×2` / `1×1 12×1` 预取 + 死代码清理 | 58.11 / 57.55 ms | 63.10 ms | 21.28 FPS | 20.94 FPS | — | 20.71 FPS | `2.899e-4` |
+| 本轮基线 | 重测同机基准（`task-658`） | 58.10 / 57.71 ms | 63.25 ms | 20.71 FPS | 20.97 FPS | — | 20.22 FPS | `2.899e-4` |
+| #1 | Winograd 动态 `select_chunk4` + `12×2` 补 `6×2`/`4×2`/4路`c-split` 尾块 | 57.80 / 57.10 ms | 63.23 ms | 21.55 FPS | 21.21 FPS | — | 20.35 FPS | `2.899e-4` |
+| #2 | **`alloc → madvise(MADV_HUGEPAGE) → write_bytes(0)` 首次缺页直上 2 MiB THP** | 56.11 / 55.28 ms | 61.48 ms | 21.83 FPS | 21.37 FPS | — | 20.84 FPS | `2.899e-4` |
+| #3 | Attention 向量化 `Q/K/V` + `16×16` 寄存器转置 `Kᵀ` + `exp2_4x_512` | 55.99 / 55.33 ms | 61.94 ms | 21.84 FPS | 21.45 FPS | — | 20.71 FPS | **`2.537e-4`** |
+| #4 | `generic_3x3_px` 4路 `c-split`（16 accs 消除边界 FMA 延迟停顿） | 56.06 / 55.45 ms | **60.85 ms** | 21.86 FPS | 21.48 FPS | — | 20.92 FPS | **`2.537e-4`** |
+| **#5 最终版** | **Hybrid `BATCH4-L2` 权重面板共享（非 B4 层去屏障）**（Run 2，`task-765`） | **55.83 / 55.24 ms** | **60.78 ms** | 21.83 FPS | 21.39 FPS | **21.90 FPS** | **21.25 FPS** | **`2.537e-4`** |
+
+**最终算力利用率（以 `BATCH4-L2 = 21.90 FPS`、真实硅片峰值 `582.9 GFLOP/s` 计）**：
+- **真实有效算力**（Winograd 后 `17.2 GF/帧`）：**`376.7 GFLOP/s`（`64.6%`）**
+- **等价直卷算力**（名义 `21.7 GF/帧`）：**`475.2 GFLOP/s`（`81.5%`）**
+- 相对 OpenVINO `THROUGHPUT (15.66 FPS)`：**`+39.8%`**
+- 相对 OpenVINO `LATENCY 8t (61.09 ms)`：**中位数更快（`60.78 ms`）**，`LATENCY 4t phys` 快 **`5.26 ms`（`55.83 ms`）**
+
+---
+
+## 3. 已验证有效的路线（保留在当前代码中）
+
+1. **零 `pack_a` / 零 `im2col` 的直接 `nChw16c` 内联汇编微内核**（`src/kernel/direct_asm.rs`）
+   - 24 个 ZMM 累加器（`6×4` / `12×2`），4 个轮转广播，4 个临时寄存器，32/32 满载零栈溢出。
+2. **寄存器内融合 `SiLU`**（`silu_2_asm!` / `silu_4_asm!` + `{1to16}` 内存操作数广播）
+   - `L5 6×4_silu`（`13.122 ms`）不慢于 raw `6×4`（`13.230 ms`），几乎零开销。
+3. **`next ic_blk` `prefetcht0`**（`direct_1x1_6x4(_silu)`、`3×3 6×4(_silu)`、`1×1 12×2/12×1`）
+   - `L16.cv1` 从 `7.24 → 6.71 ms`，端到端净涨 `+0.74+ FPS`。
+4. **Winograd `F(4×4, 3×3)` + 动态 `select_chunk4` + `12×2` 尾块向量化**（`src/kernel/winograd4x4.rs`, `src/kernel/direct_asm.rs`）
+   - 关键发现：`oc_blks=2` 走 `12×2` 时 `CHUNK4=30` 会让 20% 的 tile 落进 2-acc 标量尾块！
+   - 修复后 `cv2.0.0`：`2.185 → 1.727 ms`（`-21.0%`）；`cv2.1.0`：`1.261 → 0.974 ms`（`-22.8%`）。
+5. **Linux 2 MiB 透明大页首次缺页直通**（`src/kernel/alloc.rs`）
+   - `alloc → madvise(MADV_HUGEPAGE) → write_bytes(0)`，实测 `AnonHugePages: 65536 kB / 65536 kB`（100% 命中）。
+   - `LATENCY 4t` 降 **`~1.7 ms`**，`STREAM 8x HT` 涨 **`+1.0 FPS`**，是本轮最大单项收益。
+6. **精确 5 次最小二乘 `exp2(f)` 多项式 + `exp2_4x_512`**（`src/kernel/math.rs`）
+   - `[-0.5, 0.5]` 最大相对误差 `2.288e-7`；`max_abs` 稳定在 `2.537e-4`、`cls_max_abs = 2.757e-7`。
+7. **Attention 向量化打包 + `16×16` 寄存器转置 `Kᵀ` + `8×16` 全向量 `Q @ Kᵀ`**（`src/kernel/ops.rs`）
+   - 彻底消除标量 `div/mod` 和 `_mm512_reduce_add_ps`，单头耗时减半以上。
+8. **`L0+L1` L2 strip 融合**（`src/kernel/conv_stem.rs`）
+   - `CHUNK_L1_ROWS=4`（368 KB L2-resident），消除每流 13.1 MB `ws.l0`（4 流共省 52.4 MB）。
+9. **`generic_3x3_px` 4路 `c-split`**（`src/kernel/direct_asm.rs`）
+   - 16 个独立累加器覆盖所有 `top/bottom/left/right` 边界像素。
+10. **Hybrid `BATCH4-L2` 权重面板共享**（`src/kernel/pool.rs`, `src/kernel/mod.rs`, `src/yolo26s.rs`）
+    - 微基准实测：`L5 3×3 s2` 单层 **`17.90 → 15.95 ms`（`-10.9%`）**，`L10.cv1` `-3.8%`，`L22.cv1` `-3.2%`。
+    - 端到端去掉非 B4 层多余自旋屏障后，稳定达到 **`21.90 FPS`**，连续两轮压过同台 `STREAM 4x`（`21.83`）与 `LOCKSTEP 4x`（`21.39`）。
+11. **单块 `asm!` 开启 `FTZ+DAZ`（`MXCSR |= 0x8040`）+ `SpinPool` + `SpinBarrier`**（`src/kernel/pool.rs`）
+12. **Head 端空间外层 `conv1x1_nchw16c_to_nchw_range` + 向量化 `sigmoid`**（`src/kernel/ops.rs`）
+
+---
+
+## 4. 已失败 / 负收益 / 已放弃路线（**请勿重复尝试**）
+
+| 路线 | 实测结果 / 失败原因 |
+|---|---|
+| `icb`-outer `conv3x3` | 缓存局部性差、输出反复写回，已被 `oc_grp` / `oh` 策略替代 |
+| `5×4` / `8×2` 微内核 | 算力/访存比和累加器利用率不如 `6×4` 和 `12×2` |
+| `pack_a` SGEMM | 标量 `pack_a` 开销高达 `~15.86 ms`，被零 `pack_a` 直卷完爆 |
+| `stream_ps` stem | 非临时存储反而损害后续 L1 对 L0 的 L2 命中 |
+| `direct_1x1` 的 `sp384` / `g-out` | `xray7` 实测双双输给 `sp96`（L2 常驻分块） |
+| `Winograd F(2×2, 3×3)` | 算力节省和吞吐被 `F(4×4, 3×3)` 全面碾压 |
+| **`Winograd u_packed` `prefetcht0`（`pf24`）** | **全面变慢**：`L6 0.419→0.469 ms`、`L8 0.467→0.482 ms`、`L22.cv1 0.912→0.925 ms`、`cv2.0.0 1.821→2.142 ms`（污染 L1d 与 Port 2/3） |
+| **对 `20×20` Winograd 层强行缩 `CHUNK4=12`** | **慢 32%–35%**：`L8 0.383→0.519 ms`、`L22.cv1 0.773→1.023 ms`、`L22.cv2 0.753→1.014 ms`（原本 1 个 chunk 覆盖 25 tiles 权重只扫 1 遍，拆成 `c12` 权重多扫 3 遍） |
+| **`CHUNK_L1_ROWS = 2` 或 `8`** | 实测端到端均为 `21.82 FPS`，均略低于 `CHUNK_L1_ROWS = 4`（`21.86 FPS`） |
+| **在 `n_groups < 4` 的层用 `oc_grp` 切分的 `BATCH-4`** | **惨败**：`L16.cv1` `+181.5%`、`L3` `+79.8%`、`L17` `+94.6%`（2 个物理核直接空转） |
+| **`L13.cv1` 做 `BATCH-4`** | `5.209 → 5.520 ms`（`+6.0%`，权重已小、同步开销抵消收益） |
+| **`L7` / `L20` 做 `BATCH-4` 的高预期** | 微基准 `L7` `+0.6%`、`L20` `0.0%`（收益主要集中在大空间高权重比层 `L5` 和 `1×1` 大权重层 `L10/L22`） |
+| **自定义 Rust `Allocator` trait / `#[global_allocator]`** | 推理热路径 **100% 零动态分配**（`Workspace` 初始化一次性预分配），自定义分配器收益 ≈ `0%` |
+| **把 `direct_asm.rs` 退回 `_mm512_*` intrinsics 或 `std::simd`** | 32/32 ZMM 满载场景下 LLVM 易插栈溢出并拆分 `{1to16}` 内存广播，可移植 SIMD 无法表达 `vrcp14ps` / `{1to16}` / 精确 `prefetcht0` |
+| **强行追求纯 `LOCKSTEP 4x` 全层屏障** | `LOCKSTEP 4x`（`21.39 FPS`）稳定慢于异步 `STREAM 4x`（`21.83 FPS`），因为每层硬同步吃掉了核间自然平滑空间 |
+
+---
+
+## 5. 踩过的关键 Bug 与根因记录
+
+1. **两块独立 `asm!` 写 `stmxcsr` / `ldmxcsr` 破坏 `MXCSR`（v20）**
+   - 症状：`LAT 4t` 崩至 `85.36 ms`，`LAT 8t` 崩至 `295.95 ms`。
+   - 根因：LLVM `options(nostack)` 未建立内存依赖，破坏了异常掩码位 `0x1F80`。
+   - 修复：合并为**单个 `asm!` 块**（`stmxcsr` → `or 0x8040` → `ldmxcsr`）。
+2. **`exp2` `c5` 系数写错（v21）**
+   - 症状：`max_abs` 从 `3.052e-4` 退化到 `8.068e-4`。
+   - 修复：重新做 5 次最小二乘拟合（`c5 = 1.3395341e-3`），精度反超至 `2.537e-4`。
+3. **`generic_3x3_px` 硬算 `in_plane = h * w * 16`（v23）**
+   - 症状：融合 `L0+L1` 的首尾 chunk `n_l0 < 9`，`icb=1` 偏移越界导致 `max_abs = 6.35~7.28`。
+   - 修复：显式传入 `in_plane` 参数。
+4. **`alloc_zeroed` 在 `madvise(MADV_HUGEPAGE)` 前已用 4 KiB 页缺页清零**
+   - 症状：若先 `alloc_zeroed` 再 `madvise`，首次缺页仍走 4 KiB 页，只能等内核 `khugepaged` 后台合并。
+   - 修复：改为 **`alloc` → `madvise(MADV_HUGEPAGE)` → `write_bytes(0)`**，首次缺页直接拿到 2 MiB 大页。
+5. **二进制名混淆**：实际 Cargo target 名为 `yolo26s-skylake`（非 `yolo26s_engine`）。
+
+---
+
+## 6. 还有没有没走完的路？（按性价比排序）
+
+低垂果实基本已经摘干净了；真正还剩下、但**边际收益陡峭且工程代价高**的路线只有以下几条：
+
+1. **硬件性能计数器（`perf stat`）驱动的微架构调优**（最科学，但云主机有时限制 PMU）
+   - 若虚拟机开放了 `perf`，可直接测量 `dTLB-load-misses`、`L2_rqsts.miss`、`cycle_activity.stalls_total`、`uops_executed.core_cycles_ge_1` 等，精准定位剩下 ~35% 究竟卡在 L2/L3、Frontend 还是 Port 0/1/5。
+2. **Winograd `p`-split 版 `BATCH-4` 权重共享（`L8`、`L22.b0`）**
+   - `L8` 的 `u_packed` 约 2.36 MB，按 `p in 0..36` 分给 4 核后每核恰好 `9` 个矩阵（`590 KB`），可 100% 锁进单核 1 MiB L2 复用 4 帧。预计端到端潜力 `+0.1 ~ +0.4 FPS`。
+3. **单一 2 MiB 大页 Arena 合并 `Workspace` 与权重 + 显式 `MAP_HUGETLB`**
+   - 减少小块 `< 2 MiB` 缓冲（如 640 KB `attn_mat`）的 4 KiB dTLB 占用并彻底消除跨缓冲 4 KiB set aliasing。预计潜力 `+0.1 ~ +0.3 FPS`。
+4. **左/右边界垂直批量 `6×4_kw2_silu` 内联汇编**
+   - 在 `L5`/`L7`/`L20` 等 `g`-outer 层把 `ow=0` 和 `ow=right` 竖着 6 行一批进 ASM，进一步压榨边界。预计潜力 `+0.1 ~ +0.3 FPS`。
+5. **突破 `21.9 FPS` 的现实边界**
+   - 纯 FP32 下 4 物理核 `582.9 GFLOP/s / 17.2 GF = 33.9 FPS` 是零访存纯 FMA 物理上限；端到端混有变换、DWConv、Attention、SiLU 和 DRAM/L3 带宽开销，**纯 FP32 不换模型/不量化/不换硬件的现实极限大致就在 `22.5 ~ 25 FPS`**。
+   - 若业务需要 `30+ / 60+ FPS`，应转向 **BF16/INT8 量化**、**模型剪枝/蒸馏（如 `yolo26n-face`）** 或 **带 AMX/AVX-512 VNNI 的新一代 CPU / GPU**。

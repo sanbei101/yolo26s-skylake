@@ -1,0 +1,1892 @@
+{
+  "total_bytes": 39010152,
+  "tensors": {
+    "model.0.conv.weight": {
+      "offset": 0,
+      "shape": [
+        32,
+        3,
+        3,
+        3
+      ],
+      "numel": 864
+    },
+    "model.0.conv.bias": {
+      "offset": 3456,
+      "shape": [
+        32
+      ],
+      "numel": 32
+    },
+    "model.1.conv.weight": {
+      "offset": 3584,
+      "shape": [
+        64,
+        32,
+        3,
+        3
+      ],
+      "numel": 18432
+    },
+    "model.1.conv.bias": {
+      "offset": 77312,
+      "shape": [
+        64
+      ],
+      "numel": 64
+    },
+    "model.2.cv1.conv.weight": {
+      "offset": 77568,
+      "shape": [
+        64,
+        64,
+        1,
+        1
+      ],
+      "numel": 4096
+    },
+    "model.2.cv1.conv.bias": {
+      "offset": 93952,
+      "shape": [
+        64
+      ],
+      "numel": 64
+    },
+    "model.2.cv2.conv.weight": {
+      "offset": 94208,
+      "shape": [
+        128,
+        96,
+        1,
+        1
+      ],
+      "numel": 12288
+    },
+    "model.2.cv2.conv.bias": {
+      "offset": 143360,
+      "shape": [
+        128
+      ],
+      "numel": 128
+    },
+    "model.2.m.0.cv1.conv.weight": {
+      "offset": 143872,
+      "shape": [
+        16,
+        32,
+        3,
+        3
+      ],
+      "numel": 4608
+    },
+    "model.2.m.0.cv1.conv.bias": {
+      "offset": 162304,
+      "shape": [
+        16
+      ],
+      "numel": 16
+    },
+    "model.2.m.0.cv2.conv.weight": {
+      "offset": 162368,
+      "shape": [
+        32,
+        16,
+        3,
+        3
+      ],
+      "numel": 4608
+    },
+    "model.2.m.0.cv2.conv.bias": {
+      "offset": 180800,
+      "shape": [
+        32
+      ],
+      "numel": 32
+    },
+    "model.3.conv.weight": {
+      "offset": 180928,
+      "shape": [
+        128,
+        128,
+        3,
+        3
+      ],
+      "numel": 147456
+    },
+    "model.3.conv.bias": {
+      "offset": 770752,
+      "shape": [
+        128
+      ],
+      "numel": 128
+    },
+    "model.4.cv1.conv.weight": {
+      "offset": 771264,
+      "shape": [
+        128,
+        128,
+        1,
+        1
+      ],
+      "numel": 16384
+    },
+    "model.4.cv1.conv.bias": {
+      "offset": 836800,
+      "shape": [
+        128
+      ],
+      "numel": 128
+    },
+    "model.4.cv2.conv.weight": {
+      "offset": 837312,
+      "shape": [
+        256,
+        192,
+        1,
+        1
+      ],
+      "numel": 49152
+    },
+    "model.4.cv2.conv.bias": {
+      "offset": 1033920,
+      "shape": [
+        256
+      ],
+      "numel": 256
+    },
+    "model.4.m.0.cv1.conv.weight": {
+      "offset": 1034944,
+      "shape": [
+        32,
+        64,
+        3,
+        3
+      ],
+      "numel": 18432
+    },
+    "model.4.m.0.cv1.conv.bias": {
+      "offset": 1108672,
+      "shape": [
+        32
+      ],
+      "numel": 32
+    },
+    "model.4.m.0.cv2.conv.weight": {
+      "offset": 1108800,
+      "shape": [
+        64,
+        32,
+        3,
+        3
+      ],
+      "numel": 18432
+    },
+    "model.4.m.0.cv2.conv.bias": {
+      "offset": 1182528,
+      "shape": [
+        64
+      ],
+      "numel": 64
+    },
+    "model.5.conv.weight": {
+      "offset": 1182784,
+      "shape": [
+        256,
+        256,
+        3,
+        3
+      ],
+      "numel": 589824
+    },
+    "model.5.conv.bias": {
+      "offset": 3542080,
+      "shape": [
+        256
+      ],
+      "numel": 256
+    },
+    "model.6.cv1.conv.weight": {
+      "offset": 3543104,
+      "shape": [
+        256,
+        256,
+        1,
+        1
+      ],
+      "numel": 65536
+    },
+    "model.6.cv1.conv.bias": {
+      "offset": 3805248,
+      "shape": [
+        256
+      ],
+      "numel": 256
+    },
+    "model.6.cv2.conv.weight": {
+      "offset": 3806272,
+      "shape": [
+        256,
+        384,
+        1,
+        1
+      ],
+      "numel": 98304
+    },
+    "model.6.cv2.conv.bias": {
+      "offset": 4199488,
+      "shape": [
+        256
+      ],
+      "numel": 256
+    },
+    "model.6.m.0.cv1.conv.weight": {
+      "offset": 4200512,
+      "shape": [
+        64,
+        128,
+        1,
+        1
+      ],
+      "numel": 8192
+    },
+    "model.6.m.0.cv1.conv.bias": {
+      "offset": 4233280,
+      "shape": [
+        64
+      ],
+      "numel": 64
+    },
+    "model.6.m.0.cv2.conv.weight": {
+      "offset": 4233536,
+      "shape": [
+        64,
+        128,
+        1,
+        1
+      ],
+      "numel": 8192
+    },
+    "model.6.m.0.cv2.conv.bias": {
+      "offset": 4266304,
+      "shape": [
+        64
+      ],
+      "numel": 64
+    },
+    "model.6.m.0.cv3.conv.weight": {
+      "offset": 4266560,
+      "shape": [
+        128,
+        128,
+        1,
+        1
+      ],
+      "numel": 16384
+    },
+    "model.6.m.0.cv3.conv.bias": {
+      "offset": 4332096,
+      "shape": [
+        128
+      ],
+      "numel": 128
+    },
+    "model.6.m.0.m.0.cv1.conv.weight": {
+      "offset": 4332608,
+      "shape": [
+        64,
+        64,
+        3,
+        3
+      ],
+      "numel": 36864
+    },
+    "model.6.m.0.m.0.cv1.conv.bias": {
+      "offset": 4480064,
+      "shape": [
+        64
+      ],
+      "numel": 64
+    },
+    "model.6.m.0.m.0.cv2.conv.weight": {
+      "offset": 4480320,
+      "shape": [
+        64,
+        64,
+        3,
+        3
+      ],
+      "numel": 36864
+    },
+    "model.6.m.0.m.0.cv2.conv.bias": {
+      "offset": 4627776,
+      "shape": [
+        64
+      ],
+      "numel": 64
+    },
+    "model.6.m.0.m.1.cv1.conv.weight": {
+      "offset": 4628032,
+      "shape": [
+        64,
+        64,
+        3,
+        3
+      ],
+      "numel": 36864
+    },
+    "model.6.m.0.m.1.cv1.conv.bias": {
+      "offset": 4775488,
+      "shape": [
+        64
+      ],
+      "numel": 64
+    },
+    "model.6.m.0.m.1.cv2.conv.weight": {
+      "offset": 4775744,
+      "shape": [
+        64,
+        64,
+        3,
+        3
+      ],
+      "numel": 36864
+    },
+    "model.6.m.0.m.1.cv2.conv.bias": {
+      "offset": 4923200,
+      "shape": [
+        64
+      ],
+      "numel": 64
+    },
+    "model.7.conv.weight": {
+      "offset": 4923456,
+      "shape": [
+        512,
+        256,
+        3,
+        3
+      ],
+      "numel": 1179648
+    },
+    "model.7.conv.bias": {
+      "offset": 9642048,
+      "shape": [
+        512
+      ],
+      "numel": 512
+    },
+    "model.8.cv1.conv.weight": {
+      "offset": 9644096,
+      "shape": [
+        512,
+        512,
+        1,
+        1
+      ],
+      "numel": 262144
+    },
+    "model.8.cv1.conv.bias": {
+      "offset": 10692672,
+      "shape": [
+        512
+      ],
+      "numel": 512
+    },
+    "model.8.cv2.conv.weight": {
+      "offset": 10694720,
+      "shape": [
+        512,
+        768,
+        1,
+        1
+      ],
+      "numel": 393216
+    },
+    "model.8.cv2.conv.bias": {
+      "offset": 12267584,
+      "shape": [
+        512
+      ],
+      "numel": 512
+    },
+    "model.8.m.0.cv1.conv.weight": {
+      "offset": 12269632,
+      "shape": [
+        128,
+        256,
+        1,
+        1
+      ],
+      "numel": 32768
+    },
+    "model.8.m.0.cv1.conv.bias": {
+      "offset": 12400704,
+      "shape": [
+        128
+      ],
+      "numel": 128
+    },
+    "model.8.m.0.cv2.conv.weight": {
+      "offset": 12401216,
+      "shape": [
+        128,
+        256,
+        1,
+        1
+      ],
+      "numel": 32768
+    },
+    "model.8.m.0.cv2.conv.bias": {
+      "offset": 12532288,
+      "shape": [
+        128
+      ],
+      "numel": 128
+    },
+    "model.8.m.0.cv3.conv.weight": {
+      "offset": 12532800,
+      "shape": [
+        256,
+        256,
+        1,
+        1
+      ],
+      "numel": 65536
+    },
+    "model.8.m.0.cv3.conv.bias": {
+      "offset": 12794944,
+      "shape": [
+        256
+      ],
+      "numel": 256
+    },
+    "model.8.m.0.m.0.cv1.conv.weight": {
+      "offset": 12795968,
+      "shape": [
+        128,
+        128,
+        3,
+        3
+      ],
+      "numel": 147456
+    },
+    "model.8.m.0.m.0.cv1.conv.bias": {
+      "offset": 13385792,
+      "shape": [
+        128
+      ],
+      "numel": 128
+    },
+    "model.8.m.0.m.0.cv2.conv.weight": {
+      "offset": 13386304,
+      "shape": [
+        128,
+        128,
+        3,
+        3
+      ],
+      "numel": 147456
+    },
+    "model.8.m.0.m.0.cv2.conv.bias": {
+      "offset": 13976128,
+      "shape": [
+        128
+      ],
+      "numel": 128
+    },
+    "model.8.m.0.m.1.cv1.conv.weight": {
+      "offset": 13976640,
+      "shape": [
+        128,
+        128,
+        3,
+        3
+      ],
+      "numel": 147456
+    },
+    "model.8.m.0.m.1.cv1.conv.bias": {
+      "offset": 14566464,
+      "shape": [
+        128
+      ],
+      "numel": 128
+    },
+    "model.8.m.0.m.1.cv2.conv.weight": {
+      "offset": 14566976,
+      "shape": [
+        128,
+        128,
+        3,
+        3
+      ],
+      "numel": 147456
+    },
+    "model.8.m.0.m.1.cv2.conv.bias": {
+      "offset": 15156800,
+      "shape": [
+        128
+      ],
+      "numel": 128
+    },
+    "model.9.cv1.conv.weight": {
+      "offset": 15157312,
+      "shape": [
+        256,
+        512,
+        1,
+        1
+      ],
+      "numel": 131072
+    },
+    "model.9.cv1.conv.bias": {
+      "offset": 15681600,
+      "shape": [
+        256
+      ],
+      "numel": 256
+    },
+    "model.9.cv2.conv.weight": {
+      "offset": 15682624,
+      "shape": [
+        512,
+        1024,
+        1,
+        1
+      ],
+      "numel": 524288
+    },
+    "model.9.cv2.conv.bias": {
+      "offset": 17779776,
+      "shape": [
+        512
+      ],
+      "numel": 512
+    },
+    "model.10.cv1.conv.weight": {
+      "offset": 17781824,
+      "shape": [
+        512,
+        512,
+        1,
+        1
+      ],
+      "numel": 262144
+    },
+    "model.10.cv1.conv.bias": {
+      "offset": 18830400,
+      "shape": [
+        512
+      ],
+      "numel": 512
+    },
+    "model.10.cv2.conv.weight": {
+      "offset": 18832448,
+      "shape": [
+        512,
+        512,
+        1,
+        1
+      ],
+      "numel": 262144
+    },
+    "model.10.cv2.conv.bias": {
+      "offset": 19881024,
+      "shape": [
+        512
+      ],
+      "numel": 512
+    },
+    "model.10.m.0.attn.qkv.conv.weight": {
+      "offset": 19883072,
+      "shape": [
+        512,
+        256,
+        1,
+        1
+      ],
+      "numel": 131072
+    },
+    "model.10.m.0.attn.qkv.conv.bias": {
+      "offset": 20407360,
+      "shape": [
+        512
+      ],
+      "numel": 512
+    },
+    "model.10.m.0.attn.proj.conv.weight": {
+      "offset": 20409408,
+      "shape": [
+        256,
+        256,
+        1,
+        1
+      ],
+      "numel": 65536
+    },
+    "model.10.m.0.attn.proj.conv.bias": {
+      "offset": 20671552,
+      "shape": [
+        256
+      ],
+      "numel": 256
+    },
+    "model.10.m.0.attn.pe.conv.weight": {
+      "offset": 20672576,
+      "shape": [
+        256,
+        1,
+        3,
+        3
+      ],
+      "numel": 2304
+    },
+    "model.10.m.0.attn.pe.conv.bias": {
+      "offset": 20681792,
+      "shape": [
+        256
+      ],
+      "numel": 256
+    },
+    "model.10.m.0.ffn.0.conv.weight": {
+      "offset": 20682816,
+      "shape": [
+        512,
+        256,
+        1,
+        1
+      ],
+      "numel": 131072
+    },
+    "model.10.m.0.ffn.0.conv.bias": {
+      "offset": 21207104,
+      "shape": [
+        512
+      ],
+      "numel": 512
+    },
+    "model.10.m.0.ffn.1.conv.weight": {
+      "offset": 21209152,
+      "shape": [
+        256,
+        512,
+        1,
+        1
+      ],
+      "numel": 131072
+    },
+    "model.10.m.0.ffn.1.conv.bias": {
+      "offset": 21733440,
+      "shape": [
+        256
+      ],
+      "numel": 256
+    },
+    "model.13.cv1.conv.weight": {
+      "offset": 21734464,
+      "shape": [
+        256,
+        768,
+        1,
+        1
+      ],
+      "numel": 196608
+    },
+    "model.13.cv1.conv.bias": {
+      "offset": 22520896,
+      "shape": [
+        256
+      ],
+      "numel": 256
+    },
+    "model.13.cv2.conv.weight": {
+      "offset": 22521920,
+      "shape": [
+        256,
+        384,
+        1,
+        1
+      ],
+      "numel": 98304
+    },
+    "model.13.cv2.conv.bias": {
+      "offset": 22915136,
+      "shape": [
+        256
+      ],
+      "numel": 256
+    },
+    "model.13.m.0.cv1.conv.weight": {
+      "offset": 22916160,
+      "shape": [
+        64,
+        128,
+        1,
+        1
+      ],
+      "numel": 8192
+    },
+    "model.13.m.0.cv1.conv.bias": {
+      "offset": 22948928,
+      "shape": [
+        64
+      ],
+      "numel": 64
+    },
+    "model.13.m.0.cv2.conv.weight": {
+      "offset": 22949184,
+      "shape": [
+        64,
+        128,
+        1,
+        1
+      ],
+      "numel": 8192
+    },
+    "model.13.m.0.cv2.conv.bias": {
+      "offset": 22981952,
+      "shape": [
+        64
+      ],
+      "numel": 64
+    },
+    "model.13.m.0.cv3.conv.weight": {
+      "offset": 22982208,
+      "shape": [
+        128,
+        128,
+        1,
+        1
+      ],
+      "numel": 16384
+    },
+    "model.13.m.0.cv3.conv.bias": {
+      "offset": 23047744,
+      "shape": [
+        128
+      ],
+      "numel": 128
+    },
+    "model.13.m.0.m.0.cv1.conv.weight": {
+      "offset": 23048256,
+      "shape": [
+        64,
+        64,
+        3,
+        3
+      ],
+      "numel": 36864
+    },
+    "model.13.m.0.m.0.cv1.conv.bias": {
+      "offset": 23195712,
+      "shape": [
+        64
+      ],
+      "numel": 64
+    },
+    "model.13.m.0.m.0.cv2.conv.weight": {
+      "offset": 23195968,
+      "shape": [
+        64,
+        64,
+        3,
+        3
+      ],
+      "numel": 36864
+    },
+    "model.13.m.0.m.0.cv2.conv.bias": {
+      "offset": 23343424,
+      "shape": [
+        64
+      ],
+      "numel": 64
+    },
+    "model.13.m.0.m.1.cv1.conv.weight": {
+      "offset": 23343680,
+      "shape": [
+        64,
+        64,
+        3,
+        3
+      ],
+      "numel": 36864
+    },
+    "model.13.m.0.m.1.cv1.conv.bias": {
+      "offset": 23491136,
+      "shape": [
+        64
+      ],
+      "numel": 64
+    },
+    "model.13.m.0.m.1.cv2.conv.weight": {
+      "offset": 23491392,
+      "shape": [
+        64,
+        64,
+        3,
+        3
+      ],
+      "numel": 36864
+    },
+    "model.13.m.0.m.1.cv2.conv.bias": {
+      "offset": 23638848,
+      "shape": [
+        64
+      ],
+      "numel": 64
+    },
+    "model.16.cv1.conv.weight": {
+      "offset": 23639104,
+      "shape": [
+        128,
+        512,
+        1,
+        1
+      ],
+      "numel": 65536
+    },
+    "model.16.cv1.conv.bias": {
+      "offset": 23901248,
+      "shape": [
+        128
+      ],
+      "numel": 128
+    },
+    "model.16.cv2.conv.weight": {
+      "offset": 23901760,
+      "shape": [
+        128,
+        192,
+        1,
+        1
+      ],
+      "numel": 24576
+    },
+    "model.16.cv2.conv.bias": {
+      "offset": 24000064,
+      "shape": [
+        128
+      ],
+      "numel": 128
+    },
+    "model.16.m.0.cv1.conv.weight": {
+      "offset": 24000576,
+      "shape": [
+        32,
+        64,
+        1,
+        1
+      ],
+      "numel": 2048
+    },
+    "model.16.m.0.cv1.conv.bias": {
+      "offset": 24008768,
+      "shape": [
+        32
+      ],
+      "numel": 32
+    },
+    "model.16.m.0.cv2.conv.weight": {
+      "offset": 24008896,
+      "shape": [
+        32,
+        64,
+        1,
+        1
+      ],
+      "numel": 2048
+    },
+    "model.16.m.0.cv2.conv.bias": {
+      "offset": 24017088,
+      "shape": [
+        32
+      ],
+      "numel": 32
+    },
+    "model.16.m.0.cv3.conv.weight": {
+      "offset": 24017216,
+      "shape": [
+        64,
+        64,
+        1,
+        1
+      ],
+      "numel": 4096
+    },
+    "model.16.m.0.cv3.conv.bias": {
+      "offset": 24033600,
+      "shape": [
+        64
+      ],
+      "numel": 64
+    },
+    "model.16.m.0.m.0.cv1.conv.weight": {
+      "offset": 24033856,
+      "shape": [
+        32,
+        32,
+        3,
+        3
+      ],
+      "numel": 9216
+    },
+    "model.16.m.0.m.0.cv1.conv.bias": {
+      "offset": 24070720,
+      "shape": [
+        32
+      ],
+      "numel": 32
+    },
+    "model.16.m.0.m.0.cv2.conv.weight": {
+      "offset": 24070848,
+      "shape": [
+        32,
+        32,
+        3,
+        3
+      ],
+      "numel": 9216
+    },
+    "model.16.m.0.m.0.cv2.conv.bias": {
+      "offset": 24107712,
+      "shape": [
+        32
+      ],
+      "numel": 32
+    },
+    "model.16.m.0.m.1.cv1.conv.weight": {
+      "offset": 24107840,
+      "shape": [
+        32,
+        32,
+        3,
+        3
+      ],
+      "numel": 9216
+    },
+    "model.16.m.0.m.1.cv1.conv.bias": {
+      "offset": 24144704,
+      "shape": [
+        32
+      ],
+      "numel": 32
+    },
+    "model.16.m.0.m.1.cv2.conv.weight": {
+      "offset": 24144832,
+      "shape": [
+        32,
+        32,
+        3,
+        3
+      ],
+      "numel": 9216
+    },
+    "model.16.m.0.m.1.cv2.conv.bias": {
+      "offset": 24181696,
+      "shape": [
+        32
+      ],
+      "numel": 32
+    },
+    "model.17.conv.weight": {
+      "offset": 24181824,
+      "shape": [
+        128,
+        128,
+        3,
+        3
+      ],
+      "numel": 147456
+    },
+    "model.17.conv.bias": {
+      "offset": 24771648,
+      "shape": [
+        128
+      ],
+      "numel": 128
+    },
+    "model.19.cv1.conv.weight": {
+      "offset": 24772160,
+      "shape": [
+        256,
+        384,
+        1,
+        1
+      ],
+      "numel": 98304
+    },
+    "model.19.cv1.conv.bias": {
+      "offset": 25165376,
+      "shape": [
+        256
+      ],
+      "numel": 256
+    },
+    "model.19.cv2.conv.weight": {
+      "offset": 25166400,
+      "shape": [
+        256,
+        384,
+        1,
+        1
+      ],
+      "numel": 98304
+    },
+    "model.19.cv2.conv.bias": {
+      "offset": 25559616,
+      "shape": [
+        256
+      ],
+      "numel": 256
+    },
+    "model.19.m.0.cv1.conv.weight": {
+      "offset": 25560640,
+      "shape": [
+        64,
+        128,
+        1,
+        1
+      ],
+      "numel": 8192
+    },
+    "model.19.m.0.cv1.conv.bias": {
+      "offset": 25593408,
+      "shape": [
+        64
+      ],
+      "numel": 64
+    },
+    "model.19.m.0.cv2.conv.weight": {
+      "offset": 25593664,
+      "shape": [
+        64,
+        128,
+        1,
+        1
+      ],
+      "numel": 8192
+    },
+    "model.19.m.0.cv2.conv.bias": {
+      "offset": 25626432,
+      "shape": [
+        64
+      ],
+      "numel": 64
+    },
+    "model.19.m.0.cv3.conv.weight": {
+      "offset": 25626688,
+      "shape": [
+        128,
+        128,
+        1,
+        1
+      ],
+      "numel": 16384
+    },
+    "model.19.m.0.cv3.conv.bias": {
+      "offset": 25692224,
+      "shape": [
+        128
+      ],
+      "numel": 128
+    },
+    "model.19.m.0.m.0.cv1.conv.weight": {
+      "offset": 25692736,
+      "shape": [
+        64,
+        64,
+        3,
+        3
+      ],
+      "numel": 36864
+    },
+    "model.19.m.0.m.0.cv1.conv.bias": {
+      "offset": 25840192,
+      "shape": [
+        64
+      ],
+      "numel": 64
+    },
+    "model.19.m.0.m.0.cv2.conv.weight": {
+      "offset": 25840448,
+      "shape": [
+        64,
+        64,
+        3,
+        3
+      ],
+      "numel": 36864
+    },
+    "model.19.m.0.m.0.cv2.conv.bias": {
+      "offset": 25987904,
+      "shape": [
+        64
+      ],
+      "numel": 64
+    },
+    "model.19.m.0.m.1.cv1.conv.weight": {
+      "offset": 25988160,
+      "shape": [
+        64,
+        64,
+        3,
+        3
+      ],
+      "numel": 36864
+    },
+    "model.19.m.0.m.1.cv1.conv.bias": {
+      "offset": 26135616,
+      "shape": [
+        64
+      ],
+      "numel": 64
+    },
+    "model.19.m.0.m.1.cv2.conv.weight": {
+      "offset": 26135872,
+      "shape": [
+        64,
+        64,
+        3,
+        3
+      ],
+      "numel": 36864
+    },
+    "model.19.m.0.m.1.cv2.conv.bias": {
+      "offset": 26283328,
+      "shape": [
+        64
+      ],
+      "numel": 64
+    },
+    "model.20.conv.weight": {
+      "offset": 26283584,
+      "shape": [
+        256,
+        256,
+        3,
+        3
+      ],
+      "numel": 589824
+    },
+    "model.20.conv.bias": {
+      "offset": 28642880,
+      "shape": [
+        256
+      ],
+      "numel": 256
+    },
+    "model.22.cv1.conv.weight": {
+      "offset": 28643904,
+      "shape": [
+        512,
+        768,
+        1,
+        1
+      ],
+      "numel": 393216
+    },
+    "model.22.cv1.conv.bias": {
+      "offset": 30216768,
+      "shape": [
+        512
+      ],
+      "numel": 512
+    },
+    "model.22.cv2.conv.weight": {
+      "offset": 30218816,
+      "shape": [
+        512,
+        768,
+        1,
+        1
+      ],
+      "numel": 393216
+    },
+    "model.22.cv2.conv.bias": {
+      "offset": 31791680,
+      "shape": [
+        512
+      ],
+      "numel": 512
+    },
+    "model.22.m.0.0.cv1.conv.weight": {
+      "offset": 31793728,
+      "shape": [
+        128,
+        256,
+        3,
+        3
+      ],
+      "numel": 294912
+    },
+    "model.22.m.0.0.cv1.conv.bias": {
+      "offset": 32973376,
+      "shape": [
+        128
+      ],
+      "numel": 128
+    },
+    "model.22.m.0.0.cv2.conv.weight": {
+      "offset": 32973888,
+      "shape": [
+        256,
+        128,
+        3,
+        3
+      ],
+      "numel": 294912
+    },
+    "model.22.m.0.0.cv2.conv.bias": {
+      "offset": 34153536,
+      "shape": [
+        256
+      ],
+      "numel": 256
+    },
+    "model.22.m.0.1.attn.qkv.conv.weight": {
+      "offset": 34154560,
+      "shape": [
+        512,
+        256,
+        1,
+        1
+      ],
+      "numel": 131072
+    },
+    "model.22.m.0.1.attn.qkv.conv.bias": {
+      "offset": 34678848,
+      "shape": [
+        512
+      ],
+      "numel": 512
+    },
+    "model.22.m.0.1.attn.proj.conv.weight": {
+      "offset": 34680896,
+      "shape": [
+        256,
+        256,
+        1,
+        1
+      ],
+      "numel": 65536
+    },
+    "model.22.m.0.1.attn.proj.conv.bias": {
+      "offset": 34943040,
+      "shape": [
+        256
+      ],
+      "numel": 256
+    },
+    "model.22.m.0.1.attn.pe.conv.weight": {
+      "offset": 34944064,
+      "shape": [
+        256,
+        1,
+        3,
+        3
+      ],
+      "numel": 2304
+    },
+    "model.22.m.0.1.attn.pe.conv.bias": {
+      "offset": 34953280,
+      "shape": [
+        256
+      ],
+      "numel": 256
+    },
+    "model.22.m.0.1.ffn.0.conv.weight": {
+      "offset": 34954304,
+      "shape": [
+        512,
+        256,
+        1,
+        1
+      ],
+      "numel": 131072
+    },
+    "model.22.m.0.1.ffn.0.conv.bias": {
+      "offset": 35478592,
+      "shape": [
+        512
+      ],
+      "numel": 512
+    },
+    "model.22.m.0.1.ffn.1.conv.weight": {
+      "offset": 35480640,
+      "shape": [
+        256,
+        512,
+        1,
+        1
+      ],
+      "numel": 131072
+    },
+    "model.22.m.0.1.ffn.1.conv.bias": {
+      "offset": 36004928,
+      "shape": [
+        256
+      ],
+      "numel": 256
+    },
+    "model.23.cv2.0.0.conv.weight": {
+      "offset": 36005952,
+      "shape": [
+        32,
+        128,
+        3,
+        3
+      ],
+      "numel": 36864
+    },
+    "model.23.cv2.0.0.conv.bias": {
+      "offset": 36153408,
+      "shape": [
+        32
+      ],
+      "numel": 32
+    },
+    "model.23.cv2.0.1.conv.weight": {
+      "offset": 36153536,
+      "shape": [
+        32,
+        32,
+        3,
+        3
+      ],
+      "numel": 9216
+    },
+    "model.23.cv2.0.1.conv.bias": {
+      "offset": 36190400,
+      "shape": [
+        32
+      ],
+      "numel": 32
+    },
+    "model.23.cv2.0.2.weight": {
+      "offset": 36190528,
+      "shape": [
+        4,
+        32,
+        1,
+        1
+      ],
+      "numel": 128
+    },
+    "model.23.cv2.0.2.bias": {
+      "offset": 36191040,
+      "shape": [
+        4
+      ],
+      "numel": 4
+    },
+    "model.23.cv2.1.0.conv.weight": {
+      "offset": 36191104,
+      "shape": [
+        32,
+        256,
+        3,
+        3
+      ],
+      "numel": 73728
+    },
+    "model.23.cv2.1.0.conv.bias": {
+      "offset": 36486016,
+      "shape": [
+        32
+      ],
+      "numel": 32
+    },
+    "model.23.cv2.1.1.conv.weight": {
+      "offset": 36486144,
+      "shape": [
+        32,
+        32,
+        3,
+        3
+      ],
+      "numel": 9216
+    },
+    "model.23.cv2.1.1.conv.bias": {
+      "offset": 36523008,
+      "shape": [
+        32
+      ],
+      "numel": 32
+    },
+    "model.23.cv2.1.2.weight": {
+      "offset": 36523136,
+      "shape": [
+        4,
+        32,
+        1,
+        1
+      ],
+      "numel": 128
+    },
+    "model.23.cv2.1.2.bias": {
+      "offset": 36523648,
+      "shape": [
+        4
+      ],
+      "numel": 4
+    },
+    "model.23.cv2.2.0.conv.weight": {
+      "offset": 36523712,
+      "shape": [
+        32,
+        512,
+        3,
+        3
+      ],
+      "numel": 147456
+    },
+    "model.23.cv2.2.0.conv.bias": {
+      "offset": 37113536,
+      "shape": [
+        32
+      ],
+      "numel": 32
+    },
+    "model.23.cv2.2.1.conv.weight": {
+      "offset": 37113664,
+      "shape": [
+        32,
+        32,
+        3,
+        3
+      ],
+      "numel": 9216
+    },
+    "model.23.cv2.2.1.conv.bias": {
+      "offset": 37150528,
+      "shape": [
+        32
+      ],
+      "numel": 32
+    },
+    "model.23.cv2.2.2.weight": {
+      "offset": 37150656,
+      "shape": [
+        4,
+        32,
+        1,
+        1
+      ],
+      "numel": 128
+    },
+    "model.23.cv2.2.2.bias": {
+      "offset": 37151168,
+      "shape": [
+        4
+      ],
+      "numel": 4
+    },
+    "model.23.cv3.0.0.0.conv.weight": {
+      "offset": 37151232,
+      "shape": [
+        128,
+        1,
+        3,
+        3
+      ],
+      "numel": 1152
+    },
+    "model.23.cv3.0.0.0.conv.bias": {
+      "offset": 37155840,
+      "shape": [
+        128
+      ],
+      "numel": 128
+    },
+    "model.23.cv3.0.0.1.conv.weight": {
+      "offset": 37156352,
+      "shape": [
+        128,
+        128,
+        1,
+        1
+      ],
+      "numel": 16384
+    },
+    "model.23.cv3.0.0.1.conv.bias": {
+      "offset": 37221888,
+      "shape": [
+        128
+      ],
+      "numel": 128
+    },
+    "model.23.cv3.0.1.0.conv.weight": {
+      "offset": 37222400,
+      "shape": [
+        128,
+        1,
+        3,
+        3
+      ],
+      "numel": 1152
+    },
+    "model.23.cv3.0.1.0.conv.bias": {
+      "offset": 37227008,
+      "shape": [
+        128
+      ],
+      "numel": 128
+    },
+    "model.23.cv3.0.1.1.conv.weight": {
+      "offset": 37227520,
+      "shape": [
+        128,
+        128,
+        1,
+        1
+      ],
+      "numel": 16384
+    },
+    "model.23.cv3.0.1.1.conv.bias": {
+      "offset": 37293056,
+      "shape": [
+        128
+      ],
+      "numel": 128
+    },
+    "model.23.cv3.0.2.weight": {
+      "offset": 37293568,
+      "shape": [
+        1,
+        128,
+        1,
+        1
+      ],
+      "numel": 128
+    },
+    "model.23.cv3.0.2.bias": {
+      "offset": 37294080,
+      "shape": [
+        1
+      ],
+      "numel": 1
+    },
+    "model.23.cv3.1.0.0.conv.weight": {
+      "offset": 37294144,
+      "shape": [
+        256,
+        1,
+        3,
+        3
+      ],
+      "numel": 2304
+    },
+    "model.23.cv3.1.0.0.conv.bias": {
+      "offset": 37303360,
+      "shape": [
+        256
+      ],
+      "numel": 256
+    },
+    "model.23.cv3.1.0.1.conv.weight": {
+      "offset": 37304384,
+      "shape": [
+        128,
+        256,
+        1,
+        1
+      ],
+      "numel": 32768
+    },
+    "model.23.cv3.1.0.1.conv.bias": {
+      "offset": 37435456,
+      "shape": [
+        128
+      ],
+      "numel": 128
+    },
+    "model.23.cv3.1.1.0.conv.weight": {
+      "offset": 37435968,
+      "shape": [
+        128,
+        1,
+        3,
+        3
+      ],
+      "numel": 1152
+    },
+    "model.23.cv3.1.1.0.conv.bias": {
+      "offset": 37440576,
+      "shape": [
+        128
+      ],
+      "numel": 128
+    },
+    "model.23.cv3.1.1.1.conv.weight": {
+      "offset": 37441088,
+      "shape": [
+        128,
+        128,
+        1,
+        1
+      ],
+      "numel": 16384
+    },
+    "model.23.cv3.1.1.1.conv.bias": {
+      "offset": 37506624,
+      "shape": [
+        128
+      ],
+      "numel": 128
+    },
+    "model.23.cv3.1.2.weight": {
+      "offset": 37507136,
+      "shape": [
+        1,
+        128,
+        1,
+        1
+      ],
+      "numel": 128
+    },
+    "model.23.cv3.1.2.bias": {
+      "offset": 37507648,
+      "shape": [
+        1
+      ],
+      "numel": 1
+    },
+    "model.23.cv3.2.0.0.conv.weight": {
+      "offset": 37507712,
+      "shape": [
+        512,
+        1,
+        3,
+        3
+      ],
+      "numel": 4608
+    },
+    "model.23.cv3.2.0.0.conv.bias": {
+      "offset": 37526144,
+      "shape": [
+        512
+      ],
+      "numel": 512
+    },
+    "model.23.cv3.2.0.1.conv.weight": {
+      "offset": 37528192,
+      "shape": [
+        128,
+        512,
+        1,
+        1
+      ],
+      "numel": 65536
+    },
+    "model.23.cv3.2.0.1.conv.bias": {
+      "offset": 37790336,
+      "shape": [
+        128
+      ],
+      "numel": 128
+    },
+    "model.23.cv3.2.1.0.conv.weight": {
+      "offset": 37790848,
+      "shape": [
+        128,
+        1,
+        3,
+        3
+      ],
+      "numel": 1152
+    },
+    "model.23.cv3.2.1.0.conv.bias": {
+      "offset": 37795456,
+      "shape": [
+        128
+      ],
+      "numel": 128
+    },
+    "model.23.cv3.2.1.1.conv.weight": {
+      "offset": 37795968,
+      "shape": [
+        128,
+        128,
+        1,
+        1
+      ],
+      "numel": 16384
+    },
+    "model.23.cv3.2.1.1.conv.bias": {
+      "offset": 37861504,
+      "shape": [
+        128
+      ],
+      "numel": 128
+    },
+    "model.23.cv3.2.2.weight": {
+      "offset": 37862016,
+      "shape": [
+        1,
+        128,
+        1,
+        1
+      ],
+      "numel": 128
+    },
+    "model.23.cv3.2.2.bias": {
+      "offset": 37862528,
+      "shape": [
+        1
+      ],
+      "numel": 1
+    },
+    "model.23.cv4.0.0.conv.weight": {
+      "offset": 37862592,
+      "shape": [
+        32,
+        128,
+        3,
+        3
+      ],
+      "numel": 36864
+    },
+    "model.23.cv4.0.0.conv.bias": {
+      "offset": 38010048,
+      "shape": [
+        32
+      ],
+      "numel": 32
+    },
+    "model.23.cv4.0.1.conv.weight": {
+      "offset": 38010176,
+      "shape": [
+        32,
+        32,
+        3,
+        3
+      ],
+      "numel": 9216
+    },
+    "model.23.cv4.0.1.conv.bias": {
+      "offset": 38047040,
+      "shape": [
+        32
+      ],
+      "numel": 32
+    },
+    "model.23.cv4.1.0.conv.weight": {
+      "offset": 38047168,
+      "shape": [
+        32,
+        256,
+        3,
+        3
+      ],
+      "numel": 73728
+    },
+    "model.23.cv4.1.0.conv.bias": {
+      "offset": 38342080,
+      "shape": [
+        32
+      ],
+      "numel": 32
+    },
+    "model.23.cv4.1.1.conv.weight": {
+      "offset": 38342208,
+      "shape": [
+        32,
+        32,
+        3,
+        3
+      ],
+      "numel": 9216
+    },
+    "model.23.cv4.1.1.conv.bias": {
+      "offset": 38379072,
+      "shape": [
+        32
+      ],
+      "numel": 32
+    },
+    "model.23.cv4.2.0.conv.weight": {
+      "offset": 38379200,
+      "shape": [
+        32,
+        512,
+        3,
+        3
+      ],
+      "numel": 147456
+    },
+    "model.23.cv4.2.0.conv.bias": {
+      "offset": 38969024,
+      "shape": [
+        32
+      ],
+      "numel": 32
+    },
+    "model.23.cv4.2.1.conv.weight": {
+      "offset": 38969152,
+      "shape": [
+        32,
+        32,
+        3,
+        3
+      ],
+      "numel": 9216
+    },
+    "model.23.cv4.2.1.conv.bias": {
+      "offset": 39006016,
+      "shape": [
+        32
+      ],
+      "numel": 32
+    },
+    "model.23.cv4_kpts.0.weight": {
+      "offset": 39006144,
+      "shape": [
+        10,
+        32,
+        1,
+        1
+      ],
+      "numel": 320
+    },
+    "model.23.cv4_kpts.0.bias": {
+      "offset": 39007424,
+      "shape": [
+        10
+      ],
+      "numel": 10
+    },
+    "model.23.cv4_kpts.1.weight": {
+      "offset": 39007488,
+      "shape": [
+        10,
+        32,
+        1,
+        1
+      ],
+      "numel": 320
+    },
+    "model.23.cv4_kpts.1.bias": {
+      "offset": 39008768,
+      "shape": [
+        10
+      ],
+      "numel": 10
+    },
+    "model.23.cv4_kpts.2.weight": {
+      "offset": 39008832,
+      "shape": [
+        10,
+        32,
+        1,
+        1
+      ],
+      "numel": 320
+    },
+    "model.23.cv4_kpts.2.bias": {
+      "offset": 39010112,
+      "shape": [
+        10
+      ],
+      "numel": 10
+    }
+  }
+}

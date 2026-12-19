@@ -1,0 +1,13 @@
+# Build artifacts
+engine/target/
+**/target/
+
+# Large model weights & binary tensors (keep manifest JSON as schema reference)
+models/
+export/*.bin
+export/*.onnx
+
+# Temporary / local env
+.export_venv/
+*.log
+.DS_Store
